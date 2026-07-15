@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>OmniPOS | Connectivity Status</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<!-- Tailwind Config Execution -->
+<script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            "colors": {
+                    "tertiary-fixed-dim": "#ffb4a1",
+                    "on-tertiary-container": "#ffddd5",
+                    "tertiary-fixed": "#ffdbd2",
+                    "primary-container": "#0052ff",
+                    "on-tertiary-fixed-variant": "#891e00",
+                    "on-secondary": "#ffffff",
+                    "on-tertiary-fixed": "#3c0800",
+                    "on-secondary-fixed": "#151c29",
+                    "on-error": "#ffffff",
+                    "on-primary-container": "#dfe3ff",
+                    "secondary-fixed": "#dce2f5",
+                    "secondary-container": "#dce2f5",
+                    "primary-fixed": "#dde1ff",
+                    "inverse-primary": "#b7c4ff",
+                    "on-primary": "#ffffff",
+                    "background": "#fbf8ff",
+                    "on-secondary-fixed-variant": "#404756",
+                    "surface-tint": "#004ced",
+                    "error": "#ba1a1a",
+                    "surface-dim": "#d9d9e7",
+                    "inverse-on-surface": "#f0effe",
+                    "surface-container-lowest": "#ffffff",
+                    "on-background": "#191b25",
+                    "surface-container": "#ededfb",
+                    "surface-container-low": "#f3f2ff",
+                    "on-primary-fixed-variant": "#0038b6",
+                    "on-primary-fixed": "#001452",
+                    "surface-variant": "#e1e1ef",
+                    "outline-variant": "#c3c5d9",
+                    "on-tertiary": "#ffffff",
+                    "inverse-surface": "#2e303a",
+                    "primary-fixed-dim": "#b7c4ff",
+                    "on-surface": "#191b25",
+                    "on-secondary-container": "#5d6474",
+                    "error-container": "#ffdad6",
+                    "on-surface-variant": "#434656",
+                    "surface": "#fbf8ff",
+                    "tertiary": "#952200",
+                    "outline": "#737688",
+                    "surface-bright": "#fbf8ff",
+                    "surface-container-highest": "#e1e1ef",
+                    "surface-container-high": "#e7e7f5",
+                    "primary": "#003ec7",
+                    "secondary-fixed-dim": "#c0c6d8",
+                    "tertiary-container": "#bf3003",
+                    "on-error-container": "#93000a",
+                    "secondary": "#585e6e"
+            },
+            "borderRadius": {
+                    "DEFAULT": "0.125rem",
+                    "lg": "0.25rem",
+                    "xl": "0.5rem",
+                    "full": "0.75rem"
+            },
+            "spacing": {
+                    "unit": "8px",
+                    "margin-tablet": "24px",
+                    "gutter": "16px",
+                    "action-target-lg": "80px",
+                    "margin-mobile": "16px",
+                    "container-padding": "24px",
+                    "touch-target-min": "48px"
+            },
+            "fontFamily": {
+                    "label-md": ["Inter"],
+                    "mono-price": ["Inter"],
+                    "body-md": ["Inter"],
+                    "headline-lg-mobile": ["Inter"],
+                    "label-xl": ["Inter"],
+                    "headline-md": ["Inter"],
+                    "body-lg": ["Inter"],
+                    "display-lg": ["Inter"],
+                    "headline-lg": ["Inter"]
+            },
+            "fontSize": {
+                    "label-md": ["14px", {"lineHeight": "20px", "letterSpacing": "0.01em", "fontWeight": "500"}],
+                    "mono-price": ["20px", {"lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "700"}],
+                    "body-md": ["16px", {"lineHeight": "24px", "fontWeight": "400"}],
+                    "headline-lg-mobile": ["24px", {"lineHeight": "32px", "fontWeight": "600"}],
+                    "label-xl": ["20px", {"lineHeight": "24px", "fontWeight": "600"}],
+                    "headline-md": ["24px", {"lineHeight": "32px", "fontWeight": "600"}],
+                    "body-lg": ["18px", {"lineHeight": "28px", "fontWeight": "400"}],
+                    "display-lg": ["48px", {"lineHeight": "56px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                    "headline-lg": ["32px", {"lineHeight": "40px", "fontWeight": "600"}]
+            }
+          },
+        },
+      }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+            display: inline-block;
+            line-height: 1;
+            vertical-align: middle;
+        }
+
+        @keyframes pulse-amber {
+            0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4); }
+            70% { box-shadow: 0 0 0 10px rgba(245, 158, 11, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+        }
+        .pulse-amber {
+            animation: pulse-amber 2s infinite;
+        }
+
+        .spinner-rotate {
+            animation: rotate 1s linear infinite;
+        }
+        @keyframes rotate {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+
+        .glass-card {
+            background: rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(229, 231, 235, 1);
+        }
+    </style>
+</head>
+<body class="bg-background text-on-background font-body-md min-h-screen">
+<!-- TopAppBar -->
+<header class="bg-surface dark:bg-surface-dim border-b border-outline-variant dark:border-outline docked full-width top-0 sticky z-50 flex justify-between items-center w-full px-container-padding h-touch-target-min">
+<div class="flex items-center gap-gutter">
+<span class="font-headline-md text-headline-md font-bold text-primary dark:text-primary-fixed-dim">OmniPOS</span>
+<div class="hidden md:flex gap-4 ml-8">
+<button class="font-label-md text-label-md text-on-surface-variant transition-colors duration-200 hover:bg-surface-container-high px-3 py-1 rounded">Register</button>
+<button class="font-label-md text-label-md text-primary font-bold transition-colors duration-200 bg-primary-container/10 px-3 py-1 rounded">Settings</button>
+</div>
+</div>
+<div class="flex items-center gap-4">
+<span class="material-symbols-outlined text-primary" data-icon="sync">sync</span>
+<span class="material-symbols-outlined text-primary" data-icon="wifi">wifi</span>
+<span class="material-symbols-outlined text-primary" data-icon="settings">settings</span>
+<div class="w-8 h-8 rounded-full overflow-hidden border border-outline-variant">
+<img class="w-full h-full object-cover" data-alt="Professional manager profile portrait for a POS system user. The lighting is crisp and corporate, featuring a diverse individual in professional attire against a clean, blurred office background. The overall tone is reliable and high-contrast, fitting a modern retail environment." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBle3Q8ncL1e_Mh38_1ncnQeqMgRzKH3fQm90egGwO2y_dDO6hd8X3bZ72qZIxoL8oRec2hGo75bJNyscBL-DgEx5NcO15Yb5pxOGmwuCHLD8kJcDhOg30kTUQ8dVdimOH3t5u97AJp1hUpoVU_QS2ix3Jej2K3MHzQ78XxcNbQMEk3rnHl1Wu1g4q0sK06q7uSy2HUXtMp1c1uEHdUngLhtEu_xtSVrRvrOgHXKUdqYzWhRiilvZ5I_OyY1X-eh1dyUbGLDiVgElPA"/>
+</div>
+</div>
+</header>
+<div class="flex h-[calc(100vh-48px)]">
+<!-- SideNavBar -->
+<nav class="hidden md:flex fixed left-0 top-12 h-[calc(100vh-48px)] w-80 bg-surface-container-low dark:bg-surface-container-lowest border-r border-outline-variant dark:border-outline flex-col py-margin-tablet">
+<div class="px-6 mb-8">
+<div class="flex items-center gap-3 mb-2">
+<div class="w-10 h-10 bg-primary rounded-lg flex items-center justify-center text-on-primary">
+<span class="material-symbols-outlined" data-icon="store">store</span>
+</div>
+<div>
+<div class="font-label-xl text-label-xl text-on-surface font-bold">Main Terminal</div>
+<div class="text-xs text-on-surface-variant">Station #01</div>
+</div>
+</div>
+</div>
+<div class="flex-1 space-y-1">
+<a class="flex items-center gap-4 px-6 py-4 text-on-surface-variant hover:bg-surface-container-highest transition-all duration-150 active:scale-95" href="#">
+<span class="material-symbols-outlined" data-icon="point_of_sale">point_of_sale</span>
+<span class="font-label-xl text-label-xl">Sales</span>
+</a>
+<a class="flex items-center gap-4 px-6 py-4 text-on-surface-variant hover:bg-surface-container-highest transition-all duration-150 active:scale-95" href="#">
+<span class="material-symbols-outlined" data-icon="inventory_2">inventory_2</span>
+<span class="font-label-xl text-label-xl">Inventory</span>
+</a>
+<a class="flex items-center gap-4 px-6 py-4 text-on-surface-variant hover:bg-surface-container-highest transition-all duration-150 active:scale-95" href="#">
+<span class="material-symbols-outlined" data-icon="analytics">analytics</span>
+<span class="font-label-xl text-label-xl">Reports</span>
+</a>
+<a class="flex items-center gap-4 px-6 py-4 text-on-surface-variant hover:bg-surface-container-highest transition-all duration-150 active:scale-95" href="#">
+<span class="material-symbols-outlined" data-icon="group">group</span>
+<span class="font-label-xl text-label-xl">Customers</span>
+</a>
+<!-- Setting Active State -->
+<a class="flex items-center gap-4 px-6 py-4 text-primary font-bold border-r-4 border-primary bg-primary-container/10 transition-all duration-150 active:scale-95" href="#">
+<span class="material-symbols-outlined" data-icon="hub">hub</span>
+<span class="font-label-xl text-label-xl">Connectivity</span>
+</a>
+</div>
+<div class="mt-auto px-6 space-y-1">
+<a class="flex items-center gap-4 py-3 text-on-surface-variant hover:text-primary" href="#">
+<span class="material-symbols-outlined" data-icon="help">help</span>
+<span class="font-label-md text-label-md">Help Center</span>
+</a>
+<a class="flex items-center gap-4 py-3 text-on-surface-variant hover:text-error" href="#">
+<span class="material-symbols-outlined" data-icon="lock">lock</span>
+<span class="font-label-md text-label-md">Lock Terminal</span>
+</a>
+</div>
+</nav>
+<!-- Main Content Area -->
+<main class="flex-1 md:ml-80 p-6 md:p-margin-tablet overflow-y-auto">
+<!-- Header Section -->
+<div class="mb-8">
+<h1 class="font-headline-lg text-headline-lg mb-2">Connectivity &amp; Sync Health</h1>
+<p class="text-on-surface-variant font-body-md">Monitor real-time network status and local database synchronization.</p>
+</div>
+<!-- Status Bento Grid -->
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter">
+<!-- 1. ONLINE STATE CARD -->
+<div class="lg:col-span-4 glass-card rounded-xl p-6 flex flex-col justify-between min-h-[220px] transition-all hover:shadow-md border-l-4 border-green-500">
+<div class="flex justify-between items-start">
+<div>
+<div class="flex items-center gap-2 mb-1">
+<span class="material-symbols-outlined text-green-600" data-icon="check_circle">check_circle</span>
+<span class="font-label-xl text-label-xl text-green-600 uppercase tracking-wider">Online</span>
+</div>
+<h3 class="font-headline-md text-headline-md text-on-surface">Stable Connection</h3>
+</div>
+<div class="w-12 h-12 rounded-full border-4 border-green-200 flex items-center justify-center">
+<div class="w-6 h-6 bg-green-500 rounded-full"></div>
+</div>
+</div>
+<div class="mt-auto">
+<p class="text-on-surface-variant font-body-md mb-4">All transactions are syncing instantly with the cloud server.</p>
+<div class="flex items-center gap-2 text-green-700 text-sm font-bold bg-green-50 px-3 py-1 rounded-full w-fit">
+<span class="material-symbols-outlined text-sm" data-icon="speed">speed</span>
+                            Latency: 14ms
+                        </div>
+</div>
+</div>
+<!-- 2. OFFLINE STATE CARD -->
+<div class="lg:col-span-4 glass-card rounded-xl p-6 flex flex-col justify-between min-h-[220px] transition-all hover:shadow-md border-l-4 border-amber-500 bg-amber-50/30">
+<div class="flex justify-between items-start">
+<div>
+<div class="flex items-center gap-2 mb-1">
+<span class="material-symbols-outlined text-amber-600" data-icon="wifi_off">wifi_off</span>
+<span class="font-label-xl text-label-xl text-amber-600 uppercase tracking-wider">Offline</span>
+</div>
+<h3 class="font-headline-md text-headline-md text-on-surface">Working Local</h3>
+</div>
+<div class="relative w-12 h-12 rounded-full border-4 border-amber-200 flex items-center justify-center pulse-amber">
+<div class="w-6 h-6 bg-amber-500 rounded-full"></div>
+<!-- Notification Badge -->
+<div class="absolute -top-1 -right-1 bg-error text-on-error text-[10px] font-black w-6 h-6 flex items-center justify-center rounded-full border-2 border-white">5</div>
+</div>
+</div>
+<div class="mt-auto">
+<p class="text-on-surface-variant font-body-md mb-4">Network lost. Terminal is saving data locally until connection returns.</p>
+<div class="flex items-center gap-2 text-amber-800 text-sm font-bold bg-amber-100 px-3 py-1 rounded-full w-fit">
+<span class="material-symbols-outlined text-sm" data-icon="cloud_sync">cloud_sync</span>
+                            5 Sync Pending
+                        </div>
+</div>
+</div>
+<!-- 3. SYNCING STATE CARD -->
+<div class="lg:col-span-4 glass-card rounded-xl p-6 flex flex-col justify-between min-h-[220px] transition-all hover:shadow-md border-l-4 border-primary bg-primary-container/5">
+<div class="flex justify-between items-start">
+<div>
+<div class="flex items-center gap-2 mb-1">
+<span class="material-symbols-outlined text-primary" data-icon="sync">sync</span>
+<span class="font-label-xl text-label-xl text-primary uppercase tracking-wider">Syncing</span>
+</div>
+<h3 class="font-headline-md text-headline-md text-on-surface">Pushing Updates</h3>
+</div>
+<div class="w-12 h-12 flex items-center justify-center">
+<span class="material-symbols-outlined text-primary text-4xl spinner-rotate" data-icon="progress_activity">progress_activity</span>
+</div>
+</div>
+<div class="mt-auto">
+<p class="text-on-surface-variant font-body-md mb-4">Transferring 12.4MB of local transaction data to main vault...</p>
+<div class="w-full bg-surface-container-highest h-2 rounded-full overflow-hidden">
+<div class="bg-primary h-full transition-all duration-500" style="width: 65%;"></div>
+</div>
+<div class="flex justify-between mt-2 text-xs font-bold text-primary">
+<span>65% Complete</span>
+<span>ETA 4s</span>
+</div>
+</div>
+</div>
+<!-- Detailed Health Stats -->
+<div class="lg:col-span-8 glass-card rounded-xl p-6 overflow-hidden">
+<div class="flex items-center justify-between mb-6">
+<h3 class="font-label-xl text-label-xl">Sync History &amp; Integrity</h3>
+<button class="text-primary font-bold text-sm flex items-center gap-1">
+<span class="material-symbols-outlined text-sm" data-icon="refresh">refresh</span> Re-verify Cache
+                        </button>
+</div>
+<div class="space-y-0">
+<div class="flex items-center justify-between py-4 border-b border-outline-variant">
+<div class="flex items-center gap-4">
+<div class="w-10 h-10 rounded bg-surface-container-high flex items-center justify-center">
+<span class="material-symbols-outlined text-on-surface-variant" data-icon="database">database</span>
+</div>
+<div>
+<div class="font-bold text-on-surface">Local Ledger</div>
+<div class="text-xs text-on-surface-variant">Validated 2m ago</div>
+</div>
+</div>
+<div class="text-right">
+<div class="font-mono-price text-on-surface">1,240 pkts</div>
+<div class="text-[10px] text-green-600 font-bold">HEALTHY</div>
+</div>
+</div>
+<div class="flex items-center justify-between py-4 border-b border-outline-variant">
+<div class="flex items-center gap-4">
+<div class="w-10 h-10 rounded bg-surface-container-high flex items-center justify-center">
+<span class="material-symbols-outlined text-on-surface-variant" data-icon="router">router</span>
+</div>
+<div>
+<div class="font-bold text-on-surface">Gateway Mesh</div>
+<div class="text-xs text-on-surface-variant">Primary: Starlink-012</div>
+</div>
+</div>
+<div class="text-right">
+<div class="font-mono-price text-on-surface">242 Mbps</div>
+<div class="text-[10px] text-green-600 font-bold">SIGNAL STRONG</div>
+</div>
+</div>
+<div class="flex items-center justify-between py-4">
+<div class="flex items-center gap-4">
+<div class="w-10 h-10 rounded bg-surface-container-high flex items-center justify-center">
+<span class="material-symbols-outlined text-on-surface-variant" data-icon="cloud">cloud</span>
+</div>
+<div>
+<div class="font-bold text-on-surface">AWS Central (East)</div>
+<div class="text-xs text-on-surface-variant">Last ping: 0.1s</div>
+</div>
+</div>
+<div class="text-right">
+<div class="font-mono-price text-on-surface">99.9% Uptime</div>
+<div class="text-[10px] text-primary font-bold">REACHABLE</div>
+</div>
+</div>
+</div>
+</div>
+<!-- Diagnostics Panel -->
+<div class="lg:col-span-4 flex flex-col gap-gutter">
+<div class="bg-inverse-surface rounded-xl p-6 text-inverse-on-surface shadow-xl flex-1">
+<div class="flex items-center gap-2 mb-4">
+<span class="material-symbols-outlined text-amber-400" data-icon="terminal">terminal</span>
+<span class="font-bold uppercase tracking-tighter text-sm">System Logs</span>
+</div>
+<div class="font-mono text-[11px] space-y-2 opacity-80">
+<div class="text-green-400">[09:41:02] HANDSHAKE SUCCESS</div>
+<div>[09:42:15] PULL_REVENUE_METRICS...</div>
+<div>[09:43:00] BROADCAST_STATUS: ACTIVE</div>
+<div class="text-amber-400">[09:45:11] WARN: RETRY_SYNC_P1 (TIMEOUT)</div>
+<div>[09:45:12] RETRYING_HANDSHAKE...</div>
+</div>
+<button class="mt-6 w-full py-3 bg-surface-variant/20 rounded border border-surface-variant/30 text-sm font-bold hover:bg-surface-variant/40 transition-colors">
+                            Export Debug Log
+                        </button>
+</div>
+</div>
+</div>
+<!-- Manual Action Bar -->
+<div class="mt-margin-tablet bg-white border border-outline-variant p-6 rounded-xl flex flex-col md:flex-row items-center justify-between gap-4">
+<div class="flex items-center gap-4">
+<div class="w-12 h-12 bg-primary-container text-primary rounded-full flex items-center justify-center">
+<span class="material-symbols-outlined" data-icon="emergency_home">emergency_home</span>
+</div>
+<div>
+<div class="font-bold">Offline Override Mode</div>
+<p class="text-sm text-on-surface-variant">Enable for 100% local operation during planned outages.</p>
+</div>
+</div>
+<div class="flex gap-4 w-full md:w-auto">
+<button class="flex-1 md:flex-none px-6 h-12 rounded border-2 border-outline font-bold hover:bg-surface-container transition-colors">Run Diagnostics</button>
+<button class="flex-1 md:flex-none px-8 h-12 rounded bg-primary text-on-primary font-bold shadow-lg shadow-primary/20 hover:scale-[1.02] active:scale-[0.98] transition-all">Force Full Sync</button>
+</div>
+</div>
+</main>
+</div>
+<!-- Mobile Bottom Navigation -->
+<footer class="md:hidden fixed bottom-0 left-0 right-0 bg-surface border-t border-outline-variant flex justify-around items-center h-16 z-50 px-4">
+<button class="flex flex-col items-center gap-1 text-on-surface-variant">
+<span class="material-symbols-outlined" data-icon="point_of_sale">point_of_sale</span>
+<span class="text-[10px]">Sales</span>
+</button>
+<button class="flex flex-col items-center gap-1 text-on-surface-variant">
+<span class="material-symbols-outlined" data-icon="inventory_2">inventory_2</span>
+<span class="text-[10px]">Stock</span>
+</button>
+<button class="flex flex-col items-center gap-1 text-primary font-bold">
+<span class="material-symbols-outlined" data-icon="hub">hub</span>
+<span class="text-[10px]">Sync</span>
+</button>
+<button class="flex flex-col items-center gap-1 text-on-surface-variant">
+<span class="material-symbols-outlined" data-icon="settings">settings</span>
+<span class="text-[10px]">More</span>
+</button>
+</footer>
+<script>
+        // Micro-interactions for demonstration
+        document.querySelectorAll('.glass-card').forEach(card => {
+            card.addEventListener('mouseenter', () => {
+                card.style.transform = 'translateY(-4px)';
+            });
+            card.addEventListener('mouseleave', () => {
+                card.style.transform = 'translateY(0)';
+            });
+        });
+
+        // Simulate progress bar movement on the syncing card
+        const progressBar = document.querySelector('.bg-primary.h-full');
+        if (progressBar) {
+            let width = 65;
+            setInterval(() => {
+                width = width >= 100 ? 0 : width + 0.5;
+                progressBar.style.width = width + '%';
+            }, 100);
+        }
+    </script>
+</body></html>

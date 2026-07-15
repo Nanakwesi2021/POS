@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>OmniPOS - Process Payment</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            "colors": {
+                    "tertiary-fixed-dim": "#ffb4a1",
+                    "on-tertiary-container": "#ffddd5",
+                    "tertiary-fixed": "#ffdbd2",
+                    "primary-container": "#0052ff",
+                    "on-tertiary-fixed-variant": "#891e00",
+                    "on-secondary": "#ffffff",
+                    "on-tertiary-fixed": "#3c0800",
+                    "on-secondary-fixed": "#151c29",
+                    "on-error": "#ffffff",
+                    "on-primary-container": "#dfe3ff",
+                    "secondary-fixed": "#dce2f5",
+                    "secondary-container": "#dce2f5",
+                    "primary-fixed": "#dde1ff",
+                    "inverse-primary": "#b7c4ff",
+                    "on-primary": "#ffffff",
+                    "background": "#fbf8ff",
+                    "on-secondary-fixed-variant": "#404756",
+                    "surface-tint": "#004ced",
+                    "error": "#ba1a1a",
+                    "surface-dim": "#d9d9e7",
+                    "inverse-on-surface": "#f0effe",
+                    "surface-container-lowest": "#ffffff",
+                    "on-background": "#191b25",
+                    "surface-container": "#ededfb",
+                    "surface-container-low": "#f3f2ff",
+                    "on-primary-fixed-variant": "#0038b6",
+                    "on-primary-fixed": "#001452",
+                    "surface-variant": "#e1e1ef",
+                    "outline-variant": "#c3c5d9",
+                    "on-tertiary": "#ffffff",
+                    "inverse-surface": "#2e303a",
+                    "primary-fixed-dim": "#b7c4ff",
+                    "on-surface": "#191b25",
+                    "on-secondary-container": "#5d6474",
+                    "error-container": "#ffdad6",
+                    "on-surface-variant": "#434656",
+                    "surface": "#fbf8ff",
+                    "tertiary": "#952200",
+                    "outline": "#737688",
+                    "surface-bright": "#fbf8ff",
+                    "surface-container-highest": "#e1e1ef",
+                    "surface-container-high": "#e7e7f5",
+                    "primary": "#003ec7",
+                    "secondary-fixed-dim": "#c0c6d8",
+                    "tertiary-container": "#bf3003",
+                    "on-error-container": "#93000a",
+                    "secondary": "#585e6e"
+            },
+            "borderRadius": {
+                    "DEFAULT": "0.125rem",
+                    "lg": "0.25rem",
+                    "xl": "0.5rem",
+                    "full": "0.75rem"
+            },
+            "spacing": {
+                    "unit": "8px",
+                    "margin-tablet": "24px",
+                    "gutter": "16px",
+                    "action-target-lg": "80px",
+                    "margin-mobile": "16px",
+                    "container-padding": "24px",
+                    "touch-target-min": "48px"
+            },
+            "fontFamily": {
+                    "label-md": ["Inter"],
+                    "mono-price": ["Inter"],
+                    "body-md": ["Inter"],
+                    "headline-lg-mobile": ["Inter"],
+                    "label-xl": ["Inter"],
+                    "headline-md": ["Inter"],
+                    "body-lg": ["Inter"],
+                    "display-lg": ["Inter"],
+                    "headline-lg": ["Inter"]
+            },
+            "fontSize": {
+                    "label-md": ["14px", {"lineHeight": "20px", "letterSpacing": "0.01em", "fontWeight": "500"}],
+                    "mono-price": ["20px", {"lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "700"}],
+                    "body-md": ["16px", {"lineHeight": "24px", "fontWeight": "400"}],
+                    "headline-lg-mobile": ["24px", {"lineHeight": "32px", "fontWeight": "600"}],
+                    "label-xl": ["20px", {"lineHeight": "24px", "fontWeight": "600"}],
+                    "headline-md": ["24px", {"lineHeight": "32px", "fontWeight": "600"}],
+                    "body-lg": ["18px", {"lineHeight": "28px", "fontWeight": "400"}],
+                    "display-lg": ["48px", {"lineHeight": "56px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                    "headline-lg": ["32px", {"lineHeight": "40px", "fontWeight": "600"}]
+            }
+          }
+        }
+      }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        .active-payment-method {
+            border: 4px solid #003ec7 !important;
+            background-color: #dfe3ff !important;
+        }
+        .keypad-button:active {
+            transform: scale(0.95);
+            background-color: #e1e1ef;
+        }
+        .disabled-action {
+            opacity: 0.5;
+            cursor: not-allowed;
+            filter: grayscale(1);
+        }
+    </style>
+</head>
+<body class="bg-surface font-body-md text-on-surface">
+<!-- Persistent Header (Shared Component: TopAppBar) -->
+<header class="bg-surface border-b border-outline-variant flex justify-between items-center w-full px-container-padding h-touch-target-min sticky top-0 z-50">
+<div class="flex items-center gap-gutter">
+<span class="font-headline-md text-headline-md font-bold text-primary">OmniPOS</span>
+<div class="hidden md:flex gap-unit h-8 bg-surface-container rounded-full px-3 items-center">
+<span class="material-symbols-outlined text-[18px] text-on-surface-variant" data-icon="search">search</span>
+<span class="font-label-md text-label-md text-on-surface-variant">Search inventory...</span>
+</div>
+</div>
+<div class="flex items-center gap-6">
+<div class="flex gap-4">
+<button class="material-symbols-outlined text-primary" data-icon="sync">sync</button>
+<button class="material-symbols-outlined text-primary" data-icon="wifi">wifi</button>
+<button class="material-symbols-outlined text-primary" data-icon="settings">settings</button>
+</div>
+<div class="w-10 h-10 rounded-full overflow-hidden border border-outline-variant">
+<img class="w-full h-full object-cover" data-alt="A close-up professional headshot of a retail manager in a well-lit modern store environment, wearing a clean charcoal polo shirt with a small corporate logo. The lighting is soft and natural, emphasizing a trustworthy and helpful expression. High-resolution digital photography with a shallow depth of field, highlighting the person against a blurred background of retail shelving." src="https://lh3.googleusercontent.com/aida-public/AB6AXuB_7X2pRtX8zHr1HsvAVFqgmzAaRJmEUThfUM4wQZEtIRgRoGIIQ9JxhiLWhPD2hhdIq8kViC4LUaTgEIfz-i7dlRTZjjIQz5Ff-7bBVWmbwDLZwq2m3OsYA-j9dHTAuF6-fdjH9qGItMZe4btSieu-bSoKtw178ze87rDVjmHBZpZnFCAq2wL9g4SazehGsXAoSllww3AnwpQww6SRyhDGeR6ZBNWxPSNhpAtezossovKuwPjQGTan5ZCttMHAu7Z_ivhuJ88GWhDP"/>
+</div>
+</div>
+</header>
+<!-- Modal Backdrop -->
+<main class="fixed inset-0 bg-inverse-surface/40 flex items-center justify-center p-gutter z-[100] backdrop-blur-sm">
+<!-- Payment Modal Container -->
+<div class="bg-white w-full max-w-6xl max-h-[921px] rounded-xl shadow-2xl flex flex-col overflow-hidden border border-outline-variant">
+<!-- Modal Header -->
+<div class="px-container-padding py-6 border-b border-outline-variant flex justify-between items-center bg-surface-container-low">
+<div>
+<h1 class="font-headline-lg text-headline-lg text-on-surface">Payment Due</h1>
+<p class="font-label-md text-label-md text-on-surface-variant">Transaction ID: #82910-POS</p>
+</div>
+<div class="text-right">
+<p class="font-label-md text-label-md text-on-surface-variant uppercase">Total Amount</p>
+<p class="font-display-lg text-display-lg text-primary">$142.50</p>
+</div>
+<button class="w-12 h-12 flex items-center justify-center rounded-full hover:bg-surface-container-highest transition-colors" onclick="history.back()">
+<span class="material-symbols-outlined text-on-surface-variant" data-icon="close">close</span>
+</button>
+</div>
+<!-- Modal Body -->
+<div class="flex flex-1 overflow-hidden">
+<!-- Left Section: Keypad -->
+<div class="w-5/12 border-r border-outline-variant p-container-padding bg-surface-bright flex flex-col">
+<div class="mb-gutter">
+<label class="font-label-md text-label-md text-on-surface-variant block mb-2">Manual Amount Entry
+<div class="bg-surface-container-lowest border-2 border-primary p-4 rounded-lg flex items-center justify-between">
+<span class="font-display-lg text-display-lg text-primary">$</span>
+<input class="bg-transparent border-none focus:ring-0 text-right font-display-lg text-display-lg text-on-surface w-full outline-none" id="amount-input" readonly="" type="text" value="142.50"/>
+</div>
+</label></div>
+<!-- Numeric Keypad Grid -->
+<div class="grid grid-cols-3 gap-3 flex-1">
+<!-- Keypad Buttons -->
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('1')">1</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('2')">2</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('3')">3</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('4')">4</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('5')">5</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('6')">6</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('7')">7</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('8')">8</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('9')">9</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('.')">.</button>
+<button class="keypad-button bg-white border border-outline-variant h-full min-h-[72px] rounded-lg font-headline-md text-headline-md text-on-surface transition-all shadow-sm" onclick="keypadEntry('0')">0</button>
+<button class="keypad-button bg-error-container text-on-error-container h-full min-h-[72px] rounded-lg flex items-center justify-center transition-all shadow-sm" onclick="clearEntry()">
+<span class="material-symbols-outlined" data-icon="backspace">backspace</span>
+</button>
+</div>
+</div>
+<!-- Right Section: Payment Options -->
+<div class="w-7/12 p-container-padding flex flex-col gap-gutter overflow-y-auto">
+<!-- Quick Pay Section -->
+<section>
+<h2 class="font-label-xl text-label-xl text-on-surface-variant mb-4">Quick Pay (Cash)</h2>
+<div class="grid grid-cols-4 gap-4">
+<button class="bg-surface-container-high hover:bg-surface-container-highest h-touch-target-min rounded-xl font-label-xl text-label-xl text-primary transition-colors border border-outline-variant" onclick="quickPay(5)">$5</button>
+<button class="bg-surface-container-high hover:bg-surface-container-highest h-touch-target-min rounded-xl font-label-xl text-label-xl text-primary transition-colors border border-outline-variant" onclick="quickPay(10)">$10</button>
+<button class="bg-surface-container-high hover:bg-surface-container-highest h-touch-target-min rounded-xl font-label-xl text-label-xl text-primary transition-colors border border-outline-variant" onclick="quickPay(20)">$20</button>
+<button class="bg-surface-container-high hover:bg-surface-container-highest h-touch-target-min rounded-xl font-label-xl text-label-xl text-primary transition-colors border border-outline-variant" onclick="quickPay(50)">$50</button>
+</div>
+</section>
+<!-- Payment Methods Section -->
+<section class="flex-1">
+<h2 class="font-label-xl text-label-xl text-on-surface-variant mb-4">Payment Method</h2>
+<div class="grid grid-cols-2 gap-gutter">
+<!-- Cash Method -->
+<button class="flex flex-col items-center justify-center gap-2 p-6 rounded-xl border border-outline-variant bg-white hover:border-primary transition-all group h-40" id="method-cash" onclick="selectMethod('cash')">
+<span class="material-symbols-outlined text-[48px] text-on-surface-variant group-hover:text-primary" data-icon="payments">payments</span>
+<span class="font-label-xl text-label-xl text-on-surface">Cash</span>
+</button>
+<!-- Credit/Debit Method -->
+<button class="flex flex-col items-center justify-center gap-2 p-6 rounded-xl border border-outline-variant bg-white hover:border-primary transition-all group h-40" id="method-card" onclick="selectMethod('card')">
+<span class="material-symbols-outlined text-[48px] text-on-surface-variant group-hover:text-primary" data-icon="credit_card">credit_card</span>
+<span class="font-label-xl text-label-xl text-on-surface">Credit/Debit</span>
+</button>
+<!-- Mobile Money Method -->
+<button class="flex flex-col items-center justify-center gap-2 p-6 rounded-xl border border-outline-variant bg-white hover:border-primary transition-all group h-40" id="method-mobile" onclick="selectMethod('mobile')">
+<span class="material-symbols-outlined text-[48px] text-on-surface-variant group-hover:text-primary" data-icon="contactless_payment">contactless_off</span>
+<span class="font-label-xl text-label-xl text-on-surface">Mobile Money</span>
+</button>
+<!-- Split Payment Method -->
+<button class="flex flex-col items-center justify-center gap-2 p-6 rounded-xl border border-outline-variant bg-white hover:border-primary transition-all group h-40" id="method-split" onclick="selectMethod('split')">
+<span class="material-symbols-outlined text-[48px] text-on-surface-variant group-hover:text-primary" data-icon="call_split">call_split</span>
+<span class="font-label-xl text-label-xl text-on-surface">Split Payment</span>
+</button>
+</div>
+</section>
+</div>
+</div>
+<!-- Modal Footer -->
+<div class="p-container-padding border-t border-outline-variant bg-surface-container-low">
+<button class="w-full h-action-target-lg bg-primary text-on-primary font-headline-lg text-headline-lg rounded-xl shadow-lg disabled-action transition-all flex items-center justify-center gap-4 active:scale-[0.98]" disabled="" id="complete-sale-btn">
+<span class="material-symbols-outlined text-[32px]" data-icon="check_circle" data-weight="fill">check_circle</span>
+                    Complete Sale
+                </button>
+</div>
+</div>
+</main>
+<script>
+        let selectedMethod = null;
+        let currentEntry = "142.50";
+
+        function keypadEntry(val) {
+            // Basic keypad logic
+            if (currentEntry === "0.00" || currentEntry === "0") {
+                currentEntry = val;
+            } else {
+                currentEntry += val;
+            }
+            updateDisplay();
+        }
+
+        function clearEntry() {
+            currentEntry = "0.00";
+            updateDisplay();
+        }
+
+        function quickPay(amount) {
+            currentEntry = amount.toFixed(2);
+            updateDisplay();
+        }
+
+        function updateDisplay() {
+            document.getElementById('amount-input').value = currentEntry;
+        }
+
+        function selectMethod(methodId) {
+            // Remove active classes from all
+            ['cash', 'card', 'mobile', 'split'].forEach(m => {
+                document.getElementById(`method-${m}`).classList.remove('active-payment-method');
+            });
+
+            // Add active class to selected
+            selectedMethod = methodId;
+            document.getElementById(`method-${methodId}`).classList.add('active-payment-method');
+
+            // Enable complete sale button
+            const btn = document.getElementById('complete-sale-btn');
+            btn.disabled = false;
+            btn.classList.remove('disabled-action');
+        }
+
+        // Add visual feedback to keypad buttons
+        document.querySelectorAll('.keypad-button').forEach(btn => {
+            btn.addEventListener('touchstart', function() {
+                this.classList.add('bg-surface-container-highest');
+            });
+            btn.addEventListener('touchend', function() {
+                this.classList.remove('bg-surface-container-highest');
+            });
+        });
+    </script>
+</body></html>

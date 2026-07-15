@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>OmniPOS - Split Payment</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<!-- Shared Tailwind Configuration -->
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "on-primary-fixed": "#001452",
+                        "error-container": "#ffdad6",
+                        "surface-dim": "#d9d9e7",
+                        "on-tertiary-container": "#ffddd5",
+                        "outline-variant": "#c3c5d9",
+                        "on-surface": "#191b25",
+                        "surface-container-lowest": "#ffffff",
+                        "secondary-fixed-dim": "#c0c6d8",
+                        "surface-container-highest": "#e1e1ef",
+                        "surface-container-low": "#f3f2ff",
+                        "on-secondary-fixed-variant": "#404756",
+                        "on-primary": "#ffffff",
+                        "tertiary-container": "#bf3003",
+                        "on-secondary-container": "#5d6474",
+                        "on-primary-container": "#dfe3ff",
+                        "on-background": "#191b25",
+                        "inverse-primary": "#b7c4ff",
+                        "on-secondary": "#ffffff",
+                        "outline": "#737688",
+                        "tertiary-fixed": "#ffdbd2",
+                        "primary": "#003ec7",
+                        "on-tertiary-fixed": "#3c0800",
+                        "inverse-on-surface": "#f0effe",
+                        "surface-bright": "#fbf8ff",
+                        "secondary-fixed": "#dce2f5",
+                        "primary-container": "#0052ff",
+                        "primary-fixed": "#dde1ff",
+                        "error": "#ba1a1a",
+                        "surface-container": "#ededfb",
+                        "secondary-container": "#dce2f5",
+                        "on-tertiary-fixed-variant": "#891e00",
+                        "surface-tint": "#004ced",
+                        "background": "#fbf8ff",
+                        "surface": "#fbf8ff",
+                        "tertiary": "#952200",
+                        "surface-variant": "#e1e1ef",
+                        "on-error": "#ffffff",
+                        "secondary": "#585e6e",
+                        "surface-container-high": "#e7e7f5",
+                        "on-secondary-fixed": "#151c29",
+                        "on-tertiary": "#ffffff",
+                        "tertiary-fixed-dim": "#ffb4a1",
+                        "on-primary-fixed-variant": "#0038b6",
+                        "primary-fixed-dim": "#b7c4ff",
+                        "inverse-surface": "#2e303a",
+                        "on-surface-variant": "#434656",
+                        "on-error-container": "#93000a"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.125rem",
+                        "lg": "0.25rem",
+                        "xl": "0.5rem",
+                        "full": "0.75rem"
+                    },
+                    "spacing": {
+                        "gutter": "16px",
+                        "container-padding": "24px",
+                        "touch-target-min": "48px",
+                        "unit": "8px",
+                        "margin-mobile": "16px",
+                        "margin-tablet": "24px",
+                        "action-target-lg": "80px"
+                    },
+                    "fontFamily": {
+                        "mono-price": ["Inter"],
+                        "label-xl": ["Inter"],
+                        "label-md": ["Inter"],
+                        "headline-md": ["Inter"],
+                        "body-md": ["Inter"],
+                        "headline-lg": ["Inter"],
+                        "body-lg": ["Inter"],
+                        "display-lg": ["Inter"]
+                    }
+                },
+            },
+        }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        .keypad-button:active {
+            transform: scale(0.96);
+            background-color: var(--tw-surface-container-highest);
+        }
+        .numpad-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+        }
+        /* Custom scrollbar for ledger */
+        .ledger-scroll::-webkit-scrollbar {
+            width: 4px;
+        }
+        .ledger-scroll::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .ledger-scroll::-webkit-scrollbar-thumb {
+            background: #c3c5d9;
+            border-radius: 10px;
+        }
+    </style>
+</head>
+<body class="bg-neutral-bg font-body-md text-on-surface overflow-hidden">
+<!-- Mock Background Content (represents SCREEN_7) -->
+<div class="fixed inset-0 z-0 flex blur-sm opacity-40 pointer-events-none">
+<!-- TopAppBar (Simulated) -->
+<header class="fixed top-0 w-full h-touch-target-min bg-surface border-b border-outline-variant flex justify-between items-center px-container-padding">
+<span class="font-headline-md text-primary font-bold">OmniPOS</span>
+</header>
+<!-- SideNav (Simulated) -->
+<aside class="w-80 bg-surface-container-low border-r border-outline-variant h-full flex flex-col py-margin-tablet">
+<div class="px-6 mb-8">
+<div class="w-12 h-12 rounded-full bg-primary-container/20 mb-2"></div>
+<div class="h-4 w-24 bg-surface-container-highest rounded"></div>
+</div>
+<div class="space-y-4 px-4">
+<div class="h-12 w-full bg-primary-container/10 border-r-4 border-primary"></div>
+<div class="h-12 w-full bg-transparent"></div>
+<div class="h-12 w-full bg-transparent"></div>
+</div>
+</aside>
+<!-- Main Content Area (Simulated) -->
+<main class="flex-1 p-margin-tablet grid grid-cols-12 gap-gutter">
+<div class="col-span-8 grid grid-cols-3 gap-gutter">
+<div class="h-40 bg-white border border-outline-variant rounded-lg"></div>
+<div class="h-40 bg-white border border-outline-variant rounded-lg"></div>
+<div class="h-40 bg-white border border-outline-variant rounded-lg"></div>
+<div class="h-40 bg-white border border-outline-variant rounded-lg"></div>
+</div>
+<div class="col-span-4 bg-white border border-outline-variant rounded-lg"></div>
+</main>
+</div>
+<!-- Payment Overlay Container -->
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-on-background/40 backdrop-blur-sm">
+<div class="w-[1000px] h-[720px] bg-background shadow-2xl flex flex-col overflow-hidden rounded-xl border border-outline-variant">
+<!-- Header Section -->
+<header class="h-24 px-container-padding flex justify-between items-center border-b border-outline-variant bg-surface">
+<div>
+<h2 class="font-headline-lg text-on-surface">Split Payment</h2>
+<p class="font-label-md text-on-surface-variant">Order #POS-88291 • Table 12</p>
+</div>
+<div class="text-right">
+<p class="font-label-md text-on-surface-variant uppercase tracking-wider">Total Remaining</p>
+<p class="font-display-lg text-primary leading-none" id="total-remaining">$142.50</p>
+</div>
+</header>
+<!-- Main Body -->
+<div class="flex-1 flex overflow-hidden">
+<!-- Left Section: Ledger -->
+<section class="w-2/5 border-r border-outline-variant flex flex-col bg-surface-container-lowest">
+<div class="p-6 border-b border-outline-variant bg-surface-container-low">
+<h3 class="font-label-xl text-on-surface flex items-center gap-2">
+<span class="material-symbols-outlined text-primary">receipt_long</span>
+                            Payments Added
+                        </h3>
+</div>
+<div class="flex-1 overflow-y-auto ledger-scroll p-6 space-y-4" id="ledger-items">
+<!-- Ledger Item -->
+<div class="flex justify-between items-center p-4 bg-white border border-outline-variant rounded-lg shadow-sm">
+<div class="flex items-center gap-3">
+<div class="w-10 h-10 rounded-full bg-secondary-container flex items-center justify-center text-on-secondary-container">
+<span class="material-symbols-outlined">payments</span>
+</div>
+<div>
+<p class="font-label-md text-on-surface">Cash Payment</p>
+<p class="text-xs text-on-surface-variant">14:22 PM</p>
+</div>
+</div>
+<div class="text-right">
+<p class="font-mono-price text-on-surface">$50.00</p>
+<button class="text-error font-label-md hover:underline">Remove</button>
+</div>
+</div>
+<!-- Empty State (Hidden initially) -->
+<div class="hidden flex flex-col items-center justify-center h-full text-on-surface-variant opacity-50" id="empty-ledger">
+<span class="material-symbols-outlined text-4xl mb-2">pending_actions</span>
+<p class="font-label-md">No payments added yet</p>
+</div>
+</div>
+<div class="p-6 bg-surface-container-high border-t border-outline-variant">
+<div class="flex justify-between items-center mb-2">
+<span class="font-label-md text-on-surface-variant">Total Order</span>
+<span class="font-label-md text-on-surface">$192.50</span>
+</div>
+<div class="flex justify-between items-center">
+<span class="font-label-md text-on-surface-variant">Total Paid</span>
+<span class="font-label-md text-primary font-bold">$50.00</span>
+</div>
+</div>
+</section>
+<!-- Right Section: Manual Entry & Keypad -->
+<section class="flex-1 flex flex-col bg-surface p-8">
+<!-- Entry Field -->
+<div class="mb-6">
+<label class="font-label-md text-on-surface-variant block mb-2">Amount to Pay</label>
+<div class="relative group">
+<span class="absolute left-6 top-1/2 -translate-y-1/2 font-display-lg text-outline">$</span>
+<input class="w-full h-24 pl-12 pr-6 text-right font-display-lg bg-white border-2 border-outline-variant rounded-xl focus:border-primary focus:ring-0 transition-colors cursor-default" id="amount-input" readonly="" type="text" value="92.50"/>
+</div>
+</div>
+<!-- Layout: Numpad & Methods -->
+<div class="flex gap-8 flex-1">
+<!-- Numeric Keypad -->
+<div class="w-3/5 numpad-grid">
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all active:bg-surface-container-highest" onclick="appendDigit('1')">1</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('2')">2</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('3')">3</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('4')">4</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('5')">5</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('6')">6</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('7')">7</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('8')">8</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('9')">9</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('.')">.</button>
+<button class="keypad-button h-16 bg-white border border-outline-variant rounded-xl font-headline-md text-on-surface shadow-sm hover:bg-surface-container transition-all" onclick="appendDigit('0')">0</button>
+<button class="keypad-button h-16 bg-primary-container/10 border border-primary/30 rounded-xl font-headline-md text-primary shadow-sm hover:bg-primary-container/20 transition-all flex items-center justify-center" onclick="clearInput()">
+<span class="material-symbols-outlined">backspace</span>
+</button>
+</div>
+<!-- Payment Methods -->
+<div class="flex-1 flex flex-col gap-3">
+<button class="h-20 bg-white border-2 border-outline-variant rounded-xl flex items-center px-4 gap-4 hover:border-primary hover:bg-primary-container/5 transition-all group" onclick="addPayment('Cash')">
+<div class="w-12 h-12 bg-surface-container-highest rounded-lg flex items-center justify-center text-on-surface-variant group-hover:bg-primary group-hover:text-white transition-colors">
+<span class="material-symbols-outlined">payments</span>
+</div>
+<span class="font-label-xl text-on-surface">Cash</span>
+</button>
+<button class="h-20 bg-white border-2 border-outline-variant rounded-xl flex items-center px-4 gap-4 hover:border-primary hover:bg-primary-container/5 transition-all group" onclick="addPayment('Credit/Debit')">
+<div class="w-12 h-12 bg-surface-container-highest rounded-lg flex items-center justify-center text-on-surface-variant group-hover:bg-primary group-hover:text-white transition-colors">
+<span class="material-symbols-outlined">credit_card</span>
+</div>
+<span class="font-label-xl text-on-surface">Card</span>
+</button>
+<button class="h-20 bg-white border-2 border-outline-variant rounded-xl flex items-center px-4 gap-4 hover:border-primary hover:bg-primary-container/5 transition-all group" onclick="addPayment('Mobile Money')">
+<div class="w-12 h-12 bg-surface-container-highest rounded-lg flex items-center justify-center text-on-surface-variant group-hover:bg-primary group-hover:text-white transition-colors">
+<span class="material-symbols-outlined">contactless_off</span>
+</div>
+<span class="font-label-xl text-on-surface">Mobile</span>
+</button>
+</div>
+</div>
+</section>
+</div>
+<!-- Footer Section -->
+<footer class="h-action-target-lg bg-surface-container-high border-t border-outline-variant flex items-center justify-between px-container-padding">
+<button class="h-14 px-8 font-label-xl text-on-surface-variant hover:bg-surface-container-highest rounded-xl transition-colors" onclick="window.location.reload()">
+                    Cancel Transaction
+                </button>
+<button class="h-16 px-12 bg-outline-variant text-white font-label-xl rounded-xl transition-all flex items-center gap-3 opacity-50 cursor-not-allowed" disabled="" id="complete-btn">
+                    Complete Transaction
+                    <span class="material-symbols-outlined">arrow_forward</span>
+</button>
+</footer>
+</div>
+</div>
+<script>
+        let currentBalance = 142.50;
+        let totalPaid = 50.00;
+        const totalOrder = 192.50;
+        let inputString = "92.50";
+
+        function updateUI() {
+            const balanceEl = document.getElementById('total-remaining');
+            const inputEl = document.getElementById('amount-input');
+            const completeBtn = document.getElementById('complete-btn');
+
+            balanceEl.innerText = `$${currentBalance.toFixed(2)}`;
+            inputEl.value = inputString;
+
+            if (currentBalance <= 0) {
+                completeBtn.disabled = false;
+                completeBtn.classList.remove('bg-outline-variant', 'cursor-not-allowed', 'opacity-50');
+                completeBtn.classList.add('bg-primary-container', 'hover:bg-primary', 'active:scale-95');
+                balanceEl.innerText = "BALANCED";
+                balanceEl.classList.add('text-success'); // Mock success color
+            } else {
+                completeBtn.disabled = true;
+                completeBtn.classList.add('bg-outline-variant', 'cursor-not-allowed', 'opacity-50');
+                completeBtn.classList.remove('bg-primary-container', 'hover:bg-primary', 'active:scale-95');
+            }
+        }
+
+        function appendDigit(digit) {
+            if (inputString === "0") inputString = "";
+            if (digit === '.' && inputString.includes('.')) return;
+            inputString += digit;
+            updateUI();
+        }
+
+        function clearInput() {
+            inputString = inputString.slice(0, -1);
+            if (inputString === "") inputString = "0";
+            updateUI();
+        }
+
+        function addPayment(method) {
+            const amount = parseFloat(inputString);
+            if (isNaN(amount) || amount <= 0) return;
+
+            // Create ledger item
+            const ledger = document.getElementById('ledger-items');
+            const item = document.createElement('div');
+            item.className = "flex justify-between items-center p-4 bg-white border border-outline-variant rounded-lg shadow-sm transition-all animate-in fade-in slide-in-from-left-4";
+            
+            const icon = method === 'Cash' ? 'payments' : (method === 'Card' ? 'credit_card' : 'contactless_off');
+            
+            item.innerHTML = `
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-full bg-secondary-container flex items-center justify-center text-on-secondary-container">
+                        <span class="material-symbols-outlined">${icon}</span>
+                    </div>
+                    <div>
+                        <p class="font-label-md text-on-surface">${method} Payment</p>
+                        <p class="text-xs text-on-surface-variant">${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
+                    </div>
+                </div>
+                <div class="text-right">
+                    <p class="font-mono-price text-on-surface">$${amount.toFixed(2)}</p>
+                    <button class="text-error font-label-md hover:underline" onclick="removePayment(this, ${amount})">Remove</button>
+                </div>
+            `;
+            
+            ledger.prepend(item);
+            
+            // Update totals
+            totalPaid += amount;
+            currentBalance -= amount;
+            
+            // Reset input to remaining balance or zero
+            inputString = Math.max(0, currentBalance).toFixed(2);
+            
+            updateUI();
+        }
+
+        function removePayment(btn, amount) {
+            btn.closest('div.flex').parentElement.remove();
+            totalPaid -= amount;
+            currentBalance += amount;
+            updateUI();
+        }
+
+        // Initialize UI
+        updateUI();
+    </script>
+</body></html>

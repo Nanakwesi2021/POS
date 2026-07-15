@@ -1,0 +1,18 @@
+{
+  "name": "OmniPOS Terminal",
+  "short_name": "OmniPOS",
+  "description": "Premium Hybrid Cloud POS Terminal with Offline Ledger Cache.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#F8FAFC",
+  "theme_color": "#15803D",
+  "icons": [
+    {
+      "src": "./pos_icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
