@@ -3635,6 +3635,16 @@
                 if (progress >= 100) {
                     clearInterval(interval);
                     
+                    // Asynchronously replay queued transactions to backend
+                    const queuedOrders = state.syncHistory.slice(0, state.pendingSyncs);
+                    if (queuedOrders.length > 0) {
+                        fetch("http://localhost:3000/api/v1/sync/batch", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ transactions: queuedOrders })
+                        }).catch(() => {});
+                    }
+
                     addLogEntry(`SUCCESS: SYNCHRONIZED ${state.pendingSyncs} LOCAL RECORD(S) TO CLOUD VAULT.`);
                     showToast("Database synchronized successfully!", "success");
                     
@@ -3875,6 +3885,19 @@
                 state.syncHistory.unshift(transactionRecord);
                 addLogEntry(`SUCCESS: RECORD TRANSFERRED TO AWS VAULT LEDGER.`);
                 showToast("Sale completed successfully!", "success");
+
+                // Asynchronously push to live Backend API
+                fetch("http://localhost:3000/api/v1/orders", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(transactionRecord)
+                }).then(res => res.json()).then(data => {
+                    if (data && data.success) {
+                        addLogEntry(`CLOUD VAULT: Order #${transactionRecord.txId} acknowledged by backend.`);
+                    }
+                }).catch(() => {
+                    // Fallback locally handled
+                });
             }
 
             saveStateToStorage();
@@ -5732,6 +5755,19 @@
             // Sync connectivity status on startup
             setOfflineState(state.networkStatus === "offline");
             
+            // Auto-detect and connect to OmniPOS Backend API
+            fetch("http://localhost:3000/api/v1/health")
+                .then(res => res.json())
+                .then(data => {
+                    if (data && data.status === "ONLINE") {
+                        addLogEntry("ONLINE: Connected to OmniPOS Cloud Gateway at http://localhost:3000");
+                        setOfflineState(false);
+                    }
+                })
+                .catch(() => {
+                    addLogEntry("NOTE: Running in autonomous Local-First Ledger mode.");
+                });
+
             // Draw Initial Layouts
             renderCatalog();
             renderCart();

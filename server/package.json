@@ -1,0 +1,14 @@
+{
+  "name": "omnipos-backend-server",
+  "version": "1.0.0",
+  "description": "Production Hybrid-Cloud Backend for OmniPOS with Real-time Multi-Register Sync and Offline Replay Engine",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node test.js"
+  },
+  "keywords": ["pos", "point-of-sale", "retail", "hybrid-cloud", "realtime", "sqlite", "postgres"],
+  "author": "OmniPOS Core Engineering",
+  "license": "MIT"
+}

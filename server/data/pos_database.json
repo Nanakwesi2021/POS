@@ -1,0 +1,236 @@
+{
+  "products": [
+    {
+      "id": 1,
+      "sku": "CFE-001",
+      "barcode": "789123001",
+      "name": "Artisan Espresso Roast",
+      "category": "Beverages",
+      "price": 18.5,
+      "cost": 8,
+      "stock": 43,
+      "image": "https://images.unsplash.com/photo-1559056199-641a0ac8b55e?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": 2,
+      "sku": "APP-002",
+      "barcode": "789123002",
+      "name": "Cold Brew Glass Carafe",
+      "category": "Appliances",
+      "price": 42,
+      "cost": 20,
+      "stock": 18,
+      "image": "https://images.unsplash.com/photo-1517668808822-9ebb02f2a0e6?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": 3,
+      "sku": "TEA-003",
+      "barcode": "789123003",
+      "name": "Organic Japanese Matcha",
+      "category": "Beverages",
+      "price": 29.9,
+      "cost": 12.5,
+      "stock": 31,
+      "image": "https://images.unsplash.com/photo-1576092768241-dec231879fc3?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": 4,
+      "sku": "LBC-004",
+      "barcode": "789123004",
+      "name": "Leather Travel Tumbler",
+      "category": "Merchandise",
+      "price": 34,
+      "cost": 14,
+      "stock": 8,
+      "image": "https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": 5,
+      "sku": "SNK-005",
+      "barcode": "789123005",
+      "name": "Gluten-Free Almond Biscotti",
+      "category": "Bakery",
+      "price": 6.5,
+      "cost": 2.2,
+      "stock": 60,
+      "image": "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": 6,
+      "sku": "APP-006",
+      "barcode": "789123006",
+      "name": "Precision Coffee Scale",
+      "category": "Appliances",
+      "price": 58,
+      "cost": 28,
+      "stock": 14,
+      "image": "https://images.unsplash.com/photo-1520970014086-2208d157c9e2?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": 7,
+      "sku": "TEA-007",
+      "barcode": "789123007",
+      "name": "Earl Grey Reserve Tin",
+      "category": "Beverages",
+      "price": 22,
+      "cost": 9,
+      "stock": 25,
+      "image": "https://images.unsplash.com/photo-1597481499750-3e6b22637e12?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": 8,
+      "sku": "SNK-008",
+      "barcode": "789123008",
+      "name": "Dark Chocolate Espresso Beans",
+      "category": "Bakery",
+      "price": 12,
+      "cost": 4.5,
+      "stock": 40,
+      "image": "https://images.unsplash.com/photo-1548848221-0c2e497ed557?w=500&auto=format&fit=crop&q=60"
+    }
+  ],
+  "users": [
+    {
+      "id": "EMP-901",
+      "name": "Sarah Jenkins",
+      "email": "sarah.jenkins@omnipos.io",
+      "role": "Admin",
+      "pin": "1234",
+      "password": "password123",
+      "status": "Active",
+      "avatar": "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": "EMP-902",
+      "name": "Marcus Vance",
+      "email": "marcus.vance@omnipos.io",
+      "role": "Manager",
+      "pin": "2345",
+      "password": "password123",
+      "status": "Active",
+      "avatar": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=60"
+    },
+    {
+      "id": "EMP-903",
+      "name": "Emily Watson",
+      "email": "emily.watson@omnipos.io",
+      "role": "Cashier",
+      "pin": "3456",
+      "password": "password123",
+      "status": "Active",
+      "avatar": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=60"
+    }
+  ],
+  "orders": [
+    {
+      "id": "ORD-XBDDDRN",
+      "txNumber": "TX-OFFLINE-63506",
+      "txId": "TX-OFFLINE-63506",
+      "date": "2026-08-08",
+      "createdAt": "2026-08-08T02:12:19.388Z",
+      "items": [
+        {
+          "id": 3,
+          "name": "Organic Japanese Matcha",
+          "price": 29.9,
+          "qty": 1
+        }
+      ],
+      "subtotal": 29.9,
+      "discount": 0,
+      "discountCode": null,
+      "tax": 2.54,
+      "total": 32.44,
+      "customer": "Offline Customer",
+      "paymentDetails": [
+        {
+          "method": "Cash",
+          "amount": 32.44
+        }
+      ]
+    },
+    {
+      "id": "ORD-FXSH95H",
+      "txNumber": "TX-85375",
+      "txId": "TX-85375",
+      "date": "2026-08-08",
+      "createdAt": "2026-08-08T02:12:19.380Z",
+      "items": [
+        {
+          "id": 1,
+          "name": "Artisan Espresso Roast",
+          "price": 18.5,
+          "qty": 2
+        }
+      ],
+      "subtotal": 37,
+      "discount": 3.7,
+      "discountCode": "SAVE10",
+      "tax": 2.83,
+      "total": 36.13,
+      "customer": "John Doe",
+      "paymentDetails": [
+        {
+          "method": "Card",
+          "amount": 36.13
+        }
+      ]
+    }
+  ],
+  "auditLogs": [
+    {
+      "id": "LOG-YVFKUAY",
+      "timestamp": "2026-08-08T02:12:19.389Z",
+      "time": "03:12:19",
+      "category": "DATA",
+      "action": "Offline batch sync completed: 1 synced, 0 skipped",
+      "userId": "SYNC-ENGINE",
+      "severity": "INFO"
+    },
+    {
+      "id": "LOG-NNSSO7H",
+      "timestamp": "2026-08-08T02:12:19.388Z",
+      "time": "03:12:19",
+      "category": "FINANCIAL",
+      "action": "Completed sale #TX-OFFLINE-63506 for $32.44",
+      "userId": "EMP-901",
+      "severity": "INFO"
+    },
+    {
+      "id": "LOG-C3XMELH",
+      "timestamp": "2026-08-08T02:12:19.380Z",
+      "time": "03:12:19",
+      "category": "FINANCIAL",
+      "action": "Completed sale #TX-85375 for $36.13",
+      "userId": "EMP-901",
+      "severity": "INFO"
+    },
+    {
+      "id": "LOG-0KE5GIB",
+      "timestamp": "2026-08-08T02:12:19.371Z",
+      "time": "03:12:19",
+      "category": "SECURITY",
+      "action": "FAILED Supervisor PIN attempt for Privileged Action",
+      "userId": "UNKNOWN",
+      "severity": "WARN"
+    },
+    {
+      "id": "LOG-5EQYOR2",
+      "timestamp": "2026-08-08T02:12:19.367Z",
+      "time": "03:12:19",
+      "category": "SECURITY",
+      "action": "Supervisor PIN approved by Sarah Jenkins (Admin) for Role Switcher Test",
+      "userId": "EMP-901",
+      "severity": "INFO"
+    }
+  ],
+  "storeProfile": {
+    "name": "OmniPOS Flagship Store",
+    "address": "100 Broadway, Suite 400, New York, NY 10005",
+    "phone": "+1 (555) 019-2831",
+    "taxRate": 8.5,
+    "currency": "USD",
+    "timezone": "America/New_York"
+  },
+  "version": 1
+}
