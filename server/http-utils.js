@@ -15,20 +15,27 @@ function bearerToken(req, parsedUrl) {
 }
 
 /**
- * Returns the token claims when the request carries a valid token whose role
- * satisfies `requiredRole`; otherwise writes 401/403 and returns null.
+ * Checks the bearer token against the live staff record: a deactivated user, a revoked
+ * session (tokenVersion bumped) or a role change all invalidate old tokens at once.
+ * Returns { sub, role, user } or writes 401/403 and returns null.
  */
-function requireAuth(req, res, requiredRole = null, parsedUrl = null) {
-    const claims = verifyToken(bearerToken(req, parsedUrl));
-    if (!claims) {
-        sendJson(res, 401, { success: false, error: 'Authentication required' });
+function requireAuth(req, res, requiredRole = null, { parsedUrl = null, allowPinChange = false, token = null } = {}) {
+    const db = require('./db');
+    const claims = verifyToken(token || bearerToken(req, parsedUrl));
+    const user = claims && db.getRawUser(claims.sub);
+    if (!claims || !user || user.status !== 'Active' || (user.tokenVersion || 0) !== (claims.ver || 0)) {
+        sendJson(res, 401, { success: false, error: 'Sign in again', code: 'AUTH_REQUIRED' });
         return null;
     }
-    if (!hasRole(claims.role, requiredRole)) {
-        sendJson(res, 403, { success: false, error: `${requiredRole} role required` });
+    if (user.mustChangePin && !allowPinChange) {
+        sendJson(res, 403, { success: false, error: 'Change your PIN before continuing', code: 'PIN_CHANGE_REQUIRED' });
         return null;
     }
-    return claims;
+    if (!hasRole(user.role, requiredRole)) {
+        sendJson(res, 403, { success: false, error: `${requiredRole} role required`, code: 'FORBIDDEN' });
+        return null;
+    }
+    return { sub: user.id, role: user.role, user };
 }
 
 module.exports = { sendJson, requireAuth, bearerToken };

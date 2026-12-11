@@ -46,8 +46,8 @@ function sign(data) {
     return crypto.createHmac('sha256', SECRET).update(data).digest('base64url');
 }
 
-function issueToken(user) {
-    const payload = b64url(JSON.stringify({ sub: user.id, role: user.role, exp: Date.now() + TOKEN_TTL_MS }));
+function issueToken(user, ttlMs = TOKEN_TTL_MS) {
+    const payload = b64url(JSON.stringify({ sub: user.id, role: user.role, ver: user.tokenVersion || 0, exp: Date.now() + ttlMs }));
     return `${payload}.${sign(payload)}`;
 }
 

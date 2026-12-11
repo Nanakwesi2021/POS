@@ -43,11 +43,51 @@ Status key: **Fixed** = changed and verified; **Open** = still needs work.
 
 ## Still open
 
-- **O1. Two separate data models.** The register keeps its own catalog and staff in `localStorage` (Coffee Maker Pro; Alex Mercer, David Chen, Elena Rostova). The server has a different set (Artisan Espresso Roast; Marcus Vance, Emily Watson). A register PIN only gets a server token if the same PIN exists on the server. The default admin `1234` does. The register should load products and staff from `/api/v1/products` and `/api/v1/auth/users` instead of seeding its own.
-- **O2. Register-side security is advisory.** PINs, roles, discounts and the promo code list (`SAVE10`, …) live in browser JavaScript and `localStorage`, so anyone with devtools can change them. The server is now the line of defence, but it can only check what it is sent. Move promo codes and PIN checks to the server.
-- **O3. The Tailwind Play CDN** (`cdn.tailwindcss.com`) is not meant for production. It runs a compiler in the browser and is loaded with no integrity check. Build the CSS ahead of time.
-- **O4. Demo credentials** (`1234`, `password123`) still seed new installs. Force a change on first login.
-- **O5. The token sits in `sessionStorage`**, so an XSS bug would expose it. That is acceptable now that the known XSS is fixed; a stricter Content-Security-Policy is the next step once the Tailwind CDN is gone.
+- **O1. Two separate data models.** Fixed in round 2: the register loads its catalog, store settings and staff from the server.
+- **O2. Register-side security is advisory.** Fixed in round 2: PINs, promo codes, prices and roles are checked on the server. The register only caches a PBKDF2 hash of each PIN for offline sign-in.
+- **O3. The Tailwind Play CDN** (`cdn.tailwindcss.com`) is still loaded. It compiles CSS in the browser and has no integrity check. Build the CSS ahead of time (needs npm).
+- **O4. Demo credentials.** Fixed in round 2: every seeded PIN must be changed at first sign-in.
+- **O5. The token sits in `sessionStorage`.** Add a strict Content-Security-Policy once the Tailwind CDN is gone.
+
+## Round 2: commercial features
+
+Prompted by: what does a POS need before it can be used commercially?
+
+### Built
+
+| Area | What it does |
+| --- | --- |
+| Sign-in | Each person signs in with their own PIN. Seeded PINs (`1234`, `2468`, `5678`) must be changed at first sign-in. New PINs are 4 to 8 digits, unique, with no repeated digit or run like 1234. Five wrong tries lock the client for 5 minutes. |
+| Auto-lock | The register starts locked and locks again after 1 to 30 idle minutes (Settings). Locking ends the server session. Escape can't close the lock screen. |
+| Offline sign-in | Staff who signed in on this register before can unlock it offline. Only a salted PBKDF2 hash of each PIN is stored. |
+| Shifts and cash drawer | Sales need an open shift. Open with a float, pay cash in and out (pay-outs need a manager), print an X report, and close with a counted amount. The Z report shows the variance. |
+| Receipts | The server numbers receipts in sequence (R-000001) and refunds separately (RF-000001). Sales are idempotent on their transaction ID. |
+| Server-side pricing | The server prices every sale from its catalog, tax rate and promo codes. A live sale with a changed price is refused. Offline sales are kept but flagged when the price differed. Discounts are capped at `maxDiscountPercent`. |
+| Refunds | Look a sale up by receipt number and refund some or all lines. Refunds need a reason and a manager's approval, restock items on request, and can't exceed what was sold. Cash refunds come out of the open shift's drawer. |
+| Stock control | Stock changes go through the server with a reason (received, count, damaged, theft, return, other) and are logged as movements. Inventory and bulk edits save to the server. |
+| Staff management | Admins add staff, change roles, deactivate people and reset PINs on the server. Deactivating someone or changing their role signs them out at once. The last active admin can't be demoted. The register stores no PINs. |
+| Reports | Managers see today's net sales, refunds, payment methods, top products, sales by staff, low stock, flagged offline sales, and whether the audit log is intact. |
+| Audit log | Hash-chained, so editing or deleting an entry is detected (`GET /api/v1/audit/verify`). |
+
+### Taken out
+
+- The hard-coded admin profile (Sarah Jenkins forced in on every load), the role "unlock" button in Settings, and the editable profile ID, name, role and password.
+- The local terminal PIN, `password123`, the client-side promo list and local PIN storage for staff.
+- The register's own product and staff seeds. The server is the source.
+- Design mockups moved out of the served folder into `design/`.
+- The fake "Admin session active" notice in the notification panel.
+
+### Still needed before real trading
+
+These need a business decision, a supplier account or hardware, so they aren't built:
+
+1. **Card payments.** "Card" records a payment taken on a separate terminal. Integrate a processor (Stripe Terminal, Adyen, Square) so card amounts are confirmed, not typed.
+2. **Fiscal and tax compliance.** Many countries require certified fiscal receipts or e-invoicing (e.g. KRA eTIMS, EU fiscal printers). Which applies depends on where the store trades.
+3. **Hardware.** Receipt printers (ESC/POS), cash drawer kick, and barcode scanners beyond keyboard-wedge mode.
+4. **Customers on the server.** Customer records and loyalty points still live only in the browser.
+5. **Database.** The JSON file is fine for one store. Several registers or stores need a real database (PostgreSQL or SQLite) with backups.
+6. **HTTPS and hosting.** Put the server behind TLS and set `OMNIPOS_TOKEN_SECRET` and `OMNIPOS_ALLOWED_ORIGINS` before going beyond localhost.
+7. **Tailwind build** (O3) and a Content-Security-Policy (O5).
 
 ## Layout and "AI feel"
 

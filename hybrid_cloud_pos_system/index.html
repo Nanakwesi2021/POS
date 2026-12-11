@@ -280,13 +280,6 @@
                                 </div>
                                 <p class="text-blue-800 text-[11px]">Local ledger ready for cloud sync.</p>
                             </div>
-                            <div class="p-2.5 bg-purple-50/80 border border-purple-200 rounded-xl text-xs space-y-0.5">
-                                <div class="font-bold text-purple-900 flex items-center gap-1">
-                                    <span class="material-symbols-outlined text-[16px] text-purple-600">security</span>
-                                    Security Audit Guard
-                                </div>
-                                <p class="text-purple-800 text-[11px]">Admin session active under Sarah Jenkins (EMP-901).</p>
-                            </div>
                         </div>
                     </div>
                 </div>
@@ -371,6 +364,15 @@
             </div>
             
             <div class="mt-auto px-6 space-y-2">
+                <button id="shift-btn" class="w-full flex items-center gap-4 py-3 text-on-surface hover:text-primary transition-colors text-left">
+                    <span class="material-symbols-outlined">point_of_sale</span>
+                    <span class="font-label-md text-label-md flex-1">Shift &amp; cash drawer</span>
+                    <span id="shift-status-badge" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-surface-container-high text-on-surface-variant">Closed</span>
+                </button>
+                <button id="refund-btn" class="w-full flex items-center gap-4 py-3 text-on-surface hover:text-primary transition-colors text-left">
+                    <span class="material-symbols-outlined">assignment_return</span>
+                    <span class="font-label-md text-label-md">Refund a sale</span>
+                </button>
                 <button id="install-app-btn" class="w-full flex items-center gap-4 py-3 text-on-surface-variant hover:text-primary transition-colors text-left hidden animate-pulse">
                     <span class="material-symbols-outlined text-primary">download</span>
                     <span class="font-label-md text-label-md font-bold text-primary" data-t="installApp">Install Terminal App</span>
@@ -737,7 +739,7 @@
                 
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
                     <div class="bg-white border border-outline-variant rounded-xl p-6 shadow-sm">
-                        <span class="text-xs font-bold text-on-surface-variant uppercase tracking-wider">Gross Revenue (Session)</span>
+                        <span id="report-gross-label" class="text-xs font-bold text-on-surface-variant uppercase tracking-wider">Sales on this register</span>
                         <h3 id="report-gross" class="font-headline-md text-3xl font-semibold text-primary mt-2">$0.00</h3>
                         <p class="text-xs text-green-600 mt-2 font-bold flex items-center gap-1">
                             <span class="material-symbols-outlined text-sm">trending_up</span>
@@ -2037,12 +2039,12 @@
                                 <option value="Cashier">Cashier</option>
                                 <option value="Admin">Administrator</option>
                             </select>
-                            <button type="button" id="unlock-role-btn" class="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-primary transition-colors hidden" title="Unlock Role Selection (Requires PIN)">
+                            <button type="button" id="unlock-role-btn" hidden class="hidden absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-primary transition-colors hidden" title="Unlock Role Selection (Requires PIN)">
                                 <span class="material-symbols-outlined text-[20px]">lock</span>
                             </button>
                         </div>
                     </div>
-                    <div class="space-y-1.5">
+                    <div class="space-y-1.5 hidden">
                         <label class="font-label-md text-on-surface-variant text-sm" data-t="userPasswordLabel">Password / Access Code</label>
                         <div class="relative">
                             <input type="password" id="setting-user-password" autocomplete="current-password" class="w-full h-11 px-3 pr-11 bg-white border border-outline-variant rounded-xl font-body-md text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40">
@@ -2056,6 +2058,25 @@
 
             <!-- Security Section -->
             <div class="bg-surface-container-low rounded-xl p-5 space-y-4">
+                <div class="flex items-center justify-between gap-4">
+                    <div>
+                        <h4 class="font-title-md font-bold text-on-surface">Sign-in and locking</h4>
+                        <p class="text-xs text-on-surface-variant mt-0.5">Each person signs in with their own PIN. The register locks itself when idle.</p>
+                    </div>
+                    <button type="button" id="change-my-pin-btn" class="px-3 h-9 bg-white border border-outline-variant rounded-lg text-sm font-semibold text-on-surface hover:bg-surface-container shrink-0">Change my PIN</button>
+                </div>
+                <label class="flex items-center justify-between gap-4 text-sm text-on-surface">
+                    <span>Lock after inactivity</span>
+                    <select id="setting-autolock" class="h-9 px-2 bg-white border border-outline-variant rounded-lg text-sm">
+                        <option value="1">1 minute</option>
+                        <option value="2">2 minutes</option>
+                        <option value="5">5 minutes</option>
+                        <option value="10">10 minutes</option>
+                        <option value="15">15 minutes</option>
+                    </select>
+                </label>
+            </div>
+            <div class="hidden">
                 <div class="flex items-center gap-2 mb-1">
                     <span class="material-symbols-outlined text-primary text-[20px]">lock</span>
                     <h4 class="font-title-md font-bold text-on-surface" data-t="securitySection">Security PIN</h4>
@@ -2148,7 +2169,7 @@
             <div class="grid grid-cols-2 gap-4">
                 <div>
                     <label class="font-label-md text-on-surface-variant text-xs font-bold mb-1 block">4-Digit Security PIN *</label>
-                    <input type="password" id="admin-user-pin" required maxlength="6" pattern="[0-9]{4,6}" inputmode="numeric" autocomplete="new-password" class="w-full h-11 px-3 bg-surface-container-low border border-outline-variant rounded-xl text-sm font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40">
+                    <input type="password" id="admin-user-pin" maxlength="8" placeholder="New staff: required. Existing: leave blank to keep." pattern="[0-9]{4,6}" inputmode="numeric" autocomplete="new-password" class="w-full h-11 px-3 bg-surface-container-low border border-outline-variant rounded-xl text-sm font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40">
                 </div>
                 <div>
                     <label class="font-label-md text-on-surface-variant text-xs font-bold mb-1 block">Account Status</label>
@@ -2454,12 +2475,8 @@
             { id: 3, name: "Claire Davies", phone: "555-0811", tier: "Silver Tier", points: 120 }
         ];
 
-        const DEFAULT_INITIAL_USERS = [
-            { id: "EMP-901", name: "Sarah Jenkins", role: "Admin", pin: "1234", email: "sarah@omnipos.io", status: "Active", lastActive: "Just now" },
-            { id: "EMP-902", name: "Alex Mercer", role: "Manager", pin: "1234", email: "alex@omnipos.io", status: "Active", lastActive: "10 mins ago" },
-            { id: "EMP-903", name: "David Chen", role: "Cashier", pin: "5678", email: "david@omnipos.io", status: "Active", lastActive: "1 hour ago" },
-            { id: "EMP-904", name: "Elena Rostova", role: "Cashier", pin: "9999", email: "elena@omnipos.io", status: "Inactive", lastActive: "2 days ago" }
-        ];
+        // Display cache only. Staff, roles and PINs live on the server; nothing secret is stored here.
+        const DEFAULT_INITIAL_USERS = [];
 
         const DEFAULT_STORE_PROFILE = {
             storeName: "OmniPOS Flagship Store",
@@ -2472,11 +2489,7 @@
             maxDiscount: 25
         };
 
-        const DEFAULT_AUDIT_LOGS = [
-            { timestamp: new Date().toISOString(), category: "SECURITY", actor: "Sarah Jenkins (Admin)", details: "Admin Portal engine initialized & audit log mounted", severity: "INFO" },
-            { timestamp: new Date(Date.now() - 3600000).toISOString(), category: "CONFIG", actor: "Alex Mercer (Manager)", details: "Terminal settings updated: tax rate set to 8.5%", severity: "INFO" },
-            { timestamp: new Date(Date.now() - 7200000).toISOString(), category: "DATA", actor: "David Chen (Cashier)", details: "Stock adjustment for Coffee Maker Pro (Qty -1)", severity: "INFO" }
-        ];
+        const DEFAULT_AUDIT_LOGS = [];
 
         // Core State Object
         const state = {
@@ -2507,15 +2520,11 @@
                 currency: "USD",
                 language: "en",
                 taxRate: 8.5,
-                terminalPin: "1234",
-                userProfile: {
-                    id: "EMP-901",
-                    name: "Sarah Jenkins",
-                    password: "password123",
-                    role: "Admin",
-                    avatar: "https://lh3.googleusercontent.com/aida-public/AB6AXuBle3Q8ncL1e_Mh38_1ncnQeqMgRzKH3fQm90egGwO2y_dDO6hd8X3bZ72qZIxoL8oRec2hGo75bJNyscBL-DgEx5NcO15Yb5pxOGmwuCHLD8kJcDhOg30kTUQ8dVdimOH3t5u97AJp1hUpoVU_QS2ix3Jej2K3MHzQ78XxcNbQMEk3rnHl1Wu1g4q0sK06q7uSy2HUXtMp1c1uEHdUngLhtEu_xtSVrRvrOgHXKUdqYzWhRiilvZ5I_OyY1X-eh1dyUbGLDiVgElPA"
-                }
+                autoLockMinutes: 5,
+                // Nobody is signed in until a PIN is entered on the lock screen.
+                userProfile: { id: null, name: "Signed out", role: "Cashier", avatar: "" }
             },
+            promo: null,
             users: JSON.parse(JSON.stringify(DEFAULT_INITIAL_USERS)),
             storeProfile: JSON.parse(JSON.stringify(DEFAULT_STORE_PROFILE)),
             auditLogs: JSON.parse(JSON.stringify(DEFAULT_AUDIT_LOGS)),
@@ -2881,25 +2890,6 @@
             return sessionStorage.getItem(API_TOKEN_KEY);
         }
 
-        // Exchanges a verified PIN for a signed backend session token. Fails quietly when offline.
-        function backendLogin(pin) {
-            return fetch(`${API_BASE}/api/v1/auth/login`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ pin })
-            })
-                .then(res => res.ok ? res.json() : null)
-                .then(data => {
-                    if (data && data.token) {
-                        sessionStorage.setItem(API_TOKEN_KEY, data.token);
-                        if (unsyncedTransactions().length > 0 && state.networkStatus !== "offline") simulateSyncProcess();
-                        return true;
-                    }
-                    return false;
-                })
-                .catch(() => false);
-        }
-
         function apiFetch(path, options = {}) {
             const token = getApiToken();
             const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
@@ -2935,18 +2925,19 @@
             let discountAmount = 0;
             const code = state.discountCode;
 
-            if (subtotal > 0 && code) {
-                if (code === "SAVE10") discountAmount = subtotal * 0.10;
-                else if (code === "SUMMER20") discountAmount = subtotal * 0.20;
-                else if (code === "VIP50") discountAmount = Math.min(subtotal, 50);
-                else if (code === "FREESHIP") discountAmount = Math.min(subtotal, 10);
+            const promo = state.promo;
+            if (subtotal > 0 && code && promo && promo.code === code) {
+                discountAmount = promo.type === "percent" ? subtotal * promo.value / 100 : Math.min(subtotal, promo.value);
+                const maxPct = state.serverStore && typeof state.serverStore.maxDiscountPercent === "number" ? state.serverStore.maxDiscountPercent : 100;
+                discountAmount = Math.round(Math.min(discountAmount, subtotal * maxPct / 100) * 100) / 100;
             }
 
             state.discountAmount = discountAmount;
             const discountedSubtotal = Math.max(0, subtotal - discountAmount);
             const taxRate = (typeof state.settings.taxRate === "number" && !isNaN(state.settings.taxRate)) ? state.settings.taxRate : 8.5;
-            const tax = discountedSubtotal * (taxRate / 100);
-            const total = discountedSubtotal + tax;
+            // Round like the server does, so register and server totals always agree.
+            const tax = Math.round(discountedSubtotal * taxRate) / 100;
+            const total = Math.round((discountedSubtotal + tax) * 100) / 100;
 
             return {
                 subtotal,
@@ -3012,14 +3003,8 @@
             if (localStorage.getItem("omnipos_settings")) {
                 state.settings = { ...state.settings, ...JSON.parse(localStorage.getItem("omnipos_settings")) };
             }
-            // Always enforce Admin user profile for seamless session access
-            state.settings.userProfile = {
-                id: "EMP-901",
-                name: "Sarah Jenkins",
-                password: "password123",
-                role: "Admin",
-                avatar: "https://lh3.googleusercontent.com/aida-public/AB6AXuBle3Q8ncL1e_Mh38_1ncnQeqMgRzKH3fQm90egGwO2y_dDO6hd8X3bZ72qZIxoL8oRec2hGo75bJNyscBL-DgEx5NcO15Yb5pxOGmwuCHLD8kJcDhOg30kTUQ8dVdimOH3t5u97AJp1hUpoVU_QS2ix3Jej2K3MHzQ78XxcNbQMEk3rnHl1Wu1g4q0sK06q7uSy2HUXtMp1c1uEHdUngLhtEu_xtSVrRvrOgHXKUdqYzWhRiilvZ5I_OyY1X-eh1dyUbGLDiVgElPA"
-            };
+            // Nobody is signed in until a PIN is checked (see commerce.js).
+            state.settings.userProfile = { id: null, name: "Signed out", role: "Cashier", avatar: "" };
             generateTransactionId();
         }
 
@@ -3717,7 +3702,12 @@
                 }
 
                 const rejectedIds = new Set((data.rejected || []).map(r => String(r.txId)));
-                queuedOrders.forEach(tx => { if (!rejectedIds.has(String(tx.txId))) tx.synced = true; });
+                const receipts = new Map((data.results || []).map(r => [String(r.txId), r.receiptNo]));
+                queuedOrders.forEach(tx => {
+                    if (rejectedIds.has(String(tx.txId))) return;
+                    tx.synced = true;
+                    if (receipts.has(String(tx.txId))) tx.receiptNo = receipts.get(String(tx.txId));
+                });
                 if (rejectedIds.size > 0) {
                     addLogEntry(`WARN: Server rejected ${rejectedIds.size} sale(s): ${(data.rejected || []).map(r => r.error).join("; ")}`);
                     showToast(`${rejectedIds.size} sale(s) were rejected by the server and stay queued.`, "warning");
@@ -3755,6 +3745,10 @@
         // CHECKOUT & PAYMENT OVERLAYS
         function openCheckoutFlow() {
             if (state.cart.length === 0) return;
+            commerceBeforeCheckout().then(ok => { if (ok) openCheckoutFlowNow(); });
+        }
+
+        function openCheckoutFlowNow() {
             
             // Calculate unified total factoring in discounts and taxes
             const totals = getOrderTotals();
@@ -3938,13 +3932,16 @@
                 date: new Date().toISOString().split('T')[0],
                 items: state.cart.map(i => ({ id: i.product.id, sku: i.product.sku, name: i.product.name, price: i.product.price, qty: i.quantity })),
                 synced: false,
+                registerId: REGISTER_ID,
+                soldAt: new Date().toISOString(),
                 subtotal: totals.subtotal,
                 discount: totals.discountAmount,
-                discountCode: state.discountCode || null,
                 tax: totals.tax,
                 total: totals.total,
                 customer: state.currentCustomer ? state.currentCustomer.name : "Guest Customer",
-                paymentDetails: state.splits.length > 0 ? state.splits : [{ method: state.paymentMethod || "Cash", amount: totals.total }]
+                paymentDetails: (state.splits.length > 0 ? state.splits : [{ method: state.paymentMethod || "Cash", amount: totals.total }])
+                    .map(p => ({ method: normalizePaymentMethod(p.method), amount: Math.round(Number(p.amount) * 100) / 100 })),
+                discountCode: state.promo && state.discountCode === state.promo.code ? state.discountCode : null,
             };
 
             // Log details
@@ -3980,6 +3977,9 @@
                         .then(({ ok, data }) => {
                             if (ok && data.success) {
                                 transactionRecord.synced = true;
+                                transactionRecord.receiptNo = data.order.receiptNo;
+                                if (elements.receiptTxId) elements.receiptTxId.innerText = `RECEIPT ${data.order.receiptNo}`;
+                                refreshShift();
                                 saveStateToStorage();
                                 renderReportsTab();
                                 addLogEntry(`Order #${transactionRecord.txId} saved on the server.`);
@@ -4006,7 +4006,7 @@
 
         function renderReceipt(tx) {
             elements.receiptDate.innerText = `DATE: ${tx.date}`;
-            elements.receiptTxId.innerText = `TX: #${tx.txId}-POS`;
+            elements.receiptTxId.innerText = tx.receiptNo ? `RECEIPT ${tx.receiptNo}` : `TX ${tx.txId} (receipt no. on sync)`;
             
             elements.receiptItemsContainer.innerHTML = tx.items.map(item => `
                 <div class="flex justify-between items-start">
@@ -4043,6 +4043,7 @@
 
         // OTHER TABS DETAILS MOCKUP RENDERING
         function renderReportsTab() {
+            if (typeof loadServerReports === "function" && loadServerReports()) return;
             const container = document.getElementById("reports-invoices-body");
             
             // Compute real stats from sync history
@@ -4087,7 +4088,9 @@
                         <td class="p-3">${escapeHTML(tx.customer)}</td>
                         <td class="p-3 text-right font-mono-price font-bold text-primary">${fmt(tx.total)}</td>
                         <td class="p-3 text-on-surface-variant">${methods}</td>
-                        <td class="p-3 text-xs"><span class="px-2 py-0.5 bg-green-100 text-green-700 font-bold rounded">SYNCED</span></td>
+                        <td class="p-3 text-xs">${tx.synced === false
+                            ? '<span class="px-2 py-0.5 bg-amber-50 text-amber-800 font-semibold rounded">Waiting to sync</span>'
+                            : `<span class="px-2 py-0.5 bg-green-50 text-green-800 font-semibold rounded">${escapeHTML(tx.receiptNo || "Synced")}</span>`}</td>
                     </tr>
                 `;
             }).join("");
@@ -4190,7 +4193,7 @@
             enteredPin = "";
             updatePinDots();
             elements.pinErrorMsg.classList.add("invisible");
-            elements.lockDialog.showModal();
+            if (!elements.lockDialog.open) elements.lockDialog.showModal();
         }
 
         function updatePinDots() {
@@ -4211,20 +4214,18 @@
             elements.pinErrorMsg.classList.add("invisible");
 
             if (enteredPin.length === 4) {
-                // Validate pin dynamically
-                setTimeout(() => {
-                    const staffMatch = state.users.find(u => u.status === "Active" && u.pin === enteredPin);
-                    if (staffMatch || (state.settings.terminalPin && enteredPin === state.settings.terminalPin)) {
-                        if (staffMatch) backendLogin(enteredPin);
+                const pin = enteredPin;
+                commerceUnlock(pin).then(ok => {
+                    if (ok) {
                         addLogEntry("Terminal unlocked.");
                         elements.lockDialog.close();
                     } else {
                         enteredPin = "";
                         updatePinDots();
                         elements.pinErrorMsg.classList.remove("invisible");
-                        addLogEntry("WARN: TERMINAL SECURITY PIN VERIFICATION FAILED.");
+                        addLogEntry("WARN: Wrong PIN on the lock screen.");
                     }
-                }, 250);
+                });
             }
         }
 
@@ -4273,7 +4274,7 @@
                 const isEditing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) && document.activeElement.id !== "global-search";
                 
                 if (e.key === "Escape") {
-                    document.querySelectorAll("dialog[open]").forEach(d => d.close());
+                    document.querySelectorAll("dialog[open]").forEach(d => { if (d !== elements.lockDialog) d.close(); });
                     const notifDropdown = document.getElementById("notification-dropdown");
                     if (notifDropdown) notifDropdown.classList.add("hidden");
                     return;
@@ -4633,24 +4634,9 @@
                 const imageVal = document.getElementById("add-product-image").value.trim();
                 const image = imageVal || "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=300&q=80";
 
-                const newId = state.products.length > 0 ? Math.max(...state.products.map(p => p.id)) + 1 : 1;
-                state.products.push({
-                    id: newId,
-                    name,
-                    price,
-                    stock,
-                    sku,
-                    category,
-                    image,
-                    initialStock: stock
+                saveProductToServer({ mode: "create", product: { name, price, stock, sku, category, image: imageVal } }).then(ok => {
+                    if (ok) elements.addProductDialog.close();
                 });
-
-                addLogEntry(`Added new catalog product: ${name} (${sku})`);
-                showToast(`Product added: ${name}`, "success");
-                saveStateToStorage();
-                elements.addProductDialog.close();
-                renderInventoryTable();
-                renderCatalog();
             });
 
             // File upload logic for Add Product Dialog
@@ -4749,19 +4735,12 @@
                     const imageVal = document.getElementById("edit-product-image").value.trim();
                     const image = imageVal || "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=300&q=80";
 
-                    product.name = name;
-                    product.price = price;
-                    product.stock = stock;
-                    product.sku = sku;
-                    product.category = category;
-                    product.image = image;
-                    
-                    addLogEntry(`Product manually updated: ${product.name} (${sku})`);
-                    showToast(`Product updated: ${product.name}`, "success");
-                    saveStateToStorage();
-                    elements.editProductDialog.close();
-                    renderInventoryTable();
-                    renderCatalog();
+                    saveProductToServer({
+                        mode: "update",
+                        sku: product.sku,
+                        product: { name, price, category, image: imageVal },
+                        stockDelta: stock - product.stock
+                    }).then(ok => { if (ok) elements.editProductDialog.close(); });
                 }
             });
 
@@ -4798,26 +4777,26 @@
             });
 
             elements.bulkSaveBtn.addEventListener("click", () => {
+                const changes = [];
                 state.products.forEach(p => {
                     const priceInput = document.getElementById(`bulk-price-${p.id}`);
                     const stockInput = document.getElementById(`bulk-stock-${p.id}`);
-                    if (priceInput && stockInput) {
-                        const parsedPrice = parseFloat(priceInput.value);
-                        const parsedStock = parseInt(stockInput.value, 10);
-                        if (!isNaN(parsedPrice) && parsedPrice >= 0) p.price = parsedPrice;
-                        if (!isNaN(parsedStock) && parsedStock >= 0) p.stock = parsedStock;
+                    if (!priceInput || !stockInput) return;
+                    const price = parseFloat(priceInput.value);
+                    const stock = parseInt(stockInput.value, 10);
+                    if ((!isNaN(price) && price >= 0 && price !== p.price) || (!isNaN(stock) && stock >= 0 && stock !== p.stock)) {
+                        changes.push({ sku: p.sku, price: isNaN(price) ? p.price : price, stock: isNaN(stock) ? p.stock : stock });
                     }
                 });
 
-                isBulkEditing = false;
-                elements.toggleBulkEditBtn.innerHTML = `<span class="material-symbols-outlined">edit_note</span> Bulk Edit Mode`;
-                elements.toggleBulkEditBtn.className = "px-6 py-2.5 bg-surface-container-high border border-outline-variant rounded-xl font-label-xl text-label-xl hover:bg-surface-container-highest transition-all flex items-center gap-2 cursor-pointer";
-                elements.bulkEditFooter.classList.add("hidden");
-                
-                addLogEntry("SUCCESS: SAVED BULK INVENTORY PRICE/STOCK EDITS.");
-                saveStateToStorage();
-                renderInventoryTable();
-                renderCatalog();
+                saveBulkToServer(changes).then(ok => {
+                    if (!ok) return;
+                    isBulkEditing = false;
+                    elements.toggleBulkEditBtn.innerHTML = `<span class="material-symbols-outlined">edit_note</span> Bulk Edit Mode`;
+                    elements.toggleBulkEditBtn.className = "px-6 py-2.5 bg-surface-container-high border border-outline-variant rounded-xl font-label-xl text-label-xl hover:bg-surface-container-highest transition-all flex items-center gap-2 cursor-pointer";
+                    elements.bulkEditFooter.classList.add("hidden");
+                    renderInventoryTable();
+                });
             });
             // Admin Navigation button authorization
             if (elements.navAdmin) {
@@ -4877,24 +4856,15 @@
                     const pin = document.getElementById("admin-user-pin").value.trim();
                     const status = document.getElementById("admin-user-status").value;
 
-                    if (!userId || !name || !pin) {
-                        showToast("Please fill in all required fields.", "error");
+                    const isEdit = editIdx >= 0 && editIdx < state.users.length;
+                    if (!name || (!isEdit && !pin)) {
+                        showToast("Name and a PIN are required for new staff.", "error");
                         return;
                     }
-
-                    if (editIdx >= 0 && editIdx < state.users.length) {
-                        state.users[editIdx] = { ...state.users[editIdx], name, role, email, pin, status };
-                        showToast(`Updated staff member: ${name}`, "success");
-                        addAuditLogEntry("SECURITY", null, `Updated staff profile for ${name} (${userId})`, "INFO");
-                    } else {
-                        state.users.push({ id: userId, name, role, email, pin, status, lastActive: "Just now" });
-                        showToast(`Added staff member: ${name}`, "success");
-                        addAuditLogEntry("SECURITY", null, `Created new staff user ${name} (${userId}) with role ${role}`, "INFO");
-                    }
-
-                    saveStateToStorage();
-                    if (userModal) userModal.close();
-                    renderStaffTable();
+                    // Staff live on the server; it hashes the PIN and enforces unique, non-trivial PINs.
+                    saveStaffMember({ isEdit, userId, name, role, email, pin, status }).then(ok => {
+                        if (ok && userModal) userModal.close();
+                    });
                 });
             }
 
@@ -4986,15 +4956,7 @@
                         showToast("Discount cleared.", "info");
                         return;
                     }
-                    const validCodes = ["SAVE10", "SUMMER20", "VIP50", "FREESHIP"];
-                    if (validCodes.includes(code)) {
-                        state.discountCode = code;
-                        renderCart();
-                        showToast(`Promo code ${code} applied successfully!`, "success");
-                        addLogEntry(`Applied promo discount code: ${code}`);
-                    } else {
-                        showToast("Invalid promo code. Try SAVE10, SUMMER20, VIP50", "error");
-                    }
+                    validatePromoCode(code);
                 });
             }
 
@@ -5246,7 +5208,7 @@
                         <td class="p-4">
                             <span class="px-2.5 py-1 text-xs font-bold rounded-full border ${roleColor}">${escapeHTML(u.role)}</span>
                         </td>
-                        <td class="p-4 font-mono text-xs tracking-wide text-on-surface-variant">•••• (${escapeHTML(u.pin)})</td>
+                        <td class="p-4 font-mono text-xs tracking-wide text-on-surface-variant">••••</td>
                         <td class="p-4">
                             <span class="px-2.5 py-1 text-[11px] font-bold rounded-full border ${statusColor}">${escapeHTML(u.status || "Active")}</span>
                         </td>
@@ -5425,7 +5387,7 @@
             document.getElementById("admin-user-name").value = user.name;
             document.getElementById("admin-user-role").value = user.role;
             document.getElementById("admin-user-email").value = user.email || "";
-            document.getElementById("admin-user-pin").value = user.pin || "";
+            document.getElementById("admin-user-pin").value = "";
             document.getElementById("admin-user-status").value = user.status || "Active";
             document.getElementById("admin-user-edit-index").value = state.users.findIndex(u => u.id === userId);
             modal.showModal();
@@ -5434,14 +5396,9 @@
         function toggleStaffStatus(userId) {
             const user = state.users.find(u => u.id === userId);
             if (!user) return;
-            user.status = user.status === "Active" ? "Inactive" : "Active";
-            saveStateToStorage();
-            renderStaffTable();
-            addAuditLogEntry("SECURITY", null, `Staff user ${user.name} (${user.id}) status changed to ${user.status}.`, "WARN");
-            showToast(`Staff member ${user.name} is now ${user.status}.`, "info");
+            saveStaffMember({ isEdit: true, userId, status: user.status === "Active" ? "Inactive" : "Active", statusOnly: true });
         }
 
-        // ===== ROLE-BASED ACCESS CONTROL (RBAC) ENGINE =====
         const ROLE_DEFINITIONS = {
             "Admin": {
                 name: "Administrator",
@@ -5594,16 +5551,11 @@
             const targetUser = state.users.find(u => u.id === targetUserId);
             if (!targetUser) return;
 
-            if (isAdmin) {
-                // Administrator can switch freely to any role/user
-                switchUserRole(targetUserId, true);
-            } else {
-                // Non-admins (Manager, Cashier) MUST provide Administrator PIN
-                openSupervisorOverrideModal(
-                    "Administrator",
-                    `Role Switch to ${targetUser.name} [${targetUser.role}]`,
-                    () => switchUserRole(targetUserId, true)
-                );
+            // Every sign-in needs that person's own PIN, whoever is signed in now.
+            const pinField = document.getElementById("role-switcher-pin-input");
+            if (pinField) {
+                pinField.placeholder = `PIN for ${targetUser.name}`;
+                pinField.focus();
             }
         }
 
@@ -5676,7 +5628,7 @@
 
         // Apply Role-Based Access Control (RBAC) permissions across UI
         function applyRolePermissions() {
-            const profile = state.settings.userProfile || { role: "Admin", name: "Sarah Jenkins" };
+            const profile = state.settings.userProfile || { role: "Cashier", name: "Signed out" };
             const role = profile.role || "Admin";
             const roleDef = ROLE_DEFINITIONS[role] || ROLE_DEFINITIONS["Admin"];
             
@@ -5792,15 +5744,11 @@
             if (isAdmin) {
                 if (settingCurrency) settingCurrency.disabled = false;
                 if (settingTaxRate) settingTaxRate.disabled = false;
-                if (settingUserRole) settingUserRole.disabled = false;
-                if (settingTerminalPin) settingTerminalPin.disabled = false;
-                if (unlockRoleBtn) unlockRoleBtn.classList.add("hidden");
+                if (settingUserRole) settingUserRole.disabled = true;
             } else {
                 if (settingCurrency) settingCurrency.disabled = true;
                 if (settingTaxRate) settingTaxRate.disabled = true;
                 if (settingUserRole) settingUserRole.disabled = true;
-                if (settingTerminalPin) settingTerminalPin.disabled = true;
-                if (unlockRoleBtn) unlockRoleBtn.classList.remove("hidden");
             }
 
             const lockBadge = document.getElementById("nav-admin-lock-badge");
@@ -5811,13 +5759,7 @@
 
         // Update user profile UI details
         function updateUserProfileUI() {
-            const profile = state.settings.userProfile || {
-                id: "EMP-901",
-                name: "Sarah Jenkins",
-                password: "password123",
-                role: "Admin",
-                avatar: "https://lh3.googleusercontent.com/aida-public/AB6AXuBle3Q8ncL1e_Mh38_1ncnQeqMgRzKH3fQm90egGwO2y_dDO6hd8X3bZ72qZIxoL8oRec2hGo75bJNyscBL-DgEx5NcO15Yb5pxOGmwuCHLD8kJcDhOg30kTUQ8dVdimOH3t5u97AJp1hUpoVU_QS2ix3Jej2K3MHzQ78XxcNbQMEk3rnHl1Wu1g4q0sK06q7uSy2HUXtMp1c1uEHdUngLhtEu_xtSVrRvrOgHXKUdqYzWhRiilvZ5I_OyY1X-eh1dyUbGLDiVgElPA"
-            };
+            const profile = state.settings.userProfile || { id: null, name: "Signed out", role: "Cashier", avatar: "" };
 
             const sidebarName = document.getElementById("sidebar-user-name");
             const sidebarId = document.getElementById("sidebar-user-id");
@@ -5826,8 +5768,8 @@
             const roleBadgeRole = document.getElementById("role-badge-role");
             const roleBadgeName = document.getElementById("role-badge-name");
             
-            if (sidebarName) sidebarName.textContent = escapeHTML(profile.name);
-            if (sidebarId) sidebarId.textContent = `${escapeHTML(profile.role)} — ${escapeHTML(profile.id)}`;
+            if (sidebarName) sidebarName.textContent = profile.name;
+            if (sidebarId) sidebarId.textContent = profile.id ? `${profile.role} — ${profile.id}` : "Locked";
             if (roleBadgeName) roleBadgeName.textContent = escapeHTML(profile.name);
             if (roleBadgeRole) {
                 const roleUpper = (profile.role || "Cashier").toUpperCase();
@@ -5969,16 +5911,15 @@
             if (pinVerifyBtn && pinInput) {
                 pinVerifyBtn.addEventListener("click", () => {
                     const enteredPin = pinInput.value.trim();
-                    const matchedUser = enteredPin && state.users.find(u => u.status === "Active" && u.pin === enteredPin);
-
-                    if (matchedUser) {
-                        switchUserRole(matchedUser.id, true);
-                        backendLogin(enteredPin);
-                        pinInput.value = "";
-                        showToast(`Signed in as ${matchedUser.name} (${matchedUser.role})`, "success");
-                    } else {
-                        showToast("Invalid security PIN. Access denied.", "error");
-                    }
+                    pinInput.value = "";
+                    commerceUnlock(enteredPin).then(ok => {
+                        if (ok) {
+                            document.getElementById("role-switcher-modal").close();
+                            showToast(`Signed in as ${state.settings.userProfile.name} (${state.settings.userProfile.role})`, "success");
+                        } else {
+                            showToast("Invalid security PIN. Access denied.", "error");
+                        }
+                    });
                 });
             }
 
@@ -6004,27 +5945,9 @@
                     e.preventDefault();
                     const enteredPin = supervisorPinInput.value.trim();
                     const requiresAdmin = (pendingSupervisorRequiredRole === "Administrator" || pendingSupervisorRequiredRole === "Admin");
-
-                    const activeWithPin = enteredPin ? state.users.filter(u => u.status === "Active" && u.pin === enteredPin) : [];
-                    const validAdmin = activeWithPin.find(u => u.role === "Admin" || u.role === "Administrator");
-                    const validManager = activeWithPin.find(u => u.role === "Manager");
-                    const terminalPinMatch = Boolean(enteredPin) && enteredPin === state.settings.terminalPin;
-
-                    let isAuthorized = false;
-                    let authName = "Administrator Security PIN";
-
-                    if (requiresAdmin) {
-                        if (validAdmin || terminalPinMatch) {
-                            isAuthorized = true;
-                            authName = validAdmin ? validAdmin.name : "Administrator Security PIN";
-                        }
-                    } else {
-                        if (validAdmin || validManager || terminalPinMatch) {
-                            isAuthorized = true;
-                            authName = validAdmin ? validAdmin.name : (validManager ? validManager.name : "Supervisor PIN");
-                        }
-                    }
-
+                    verifySupervisorPin(enteredPin, requiresAdmin ? "Admin" : "Manager", pendingSupervisorActionLabel).then(result => {
+                    const isAuthorized = Boolean(result);
+                    const authName = result ? result.name : "";
                     if (isAuthorized) {
                         addAuditLogEntry("SECURITY", authName, `Authorized supervisor override for ${pendingSupervisorActionLabel || 'privileged action'}`, "WARN");
                         showToast("Administrator authorization granted", "success");
@@ -6037,10 +5960,11 @@
                             action();
                         }
                     } else {
-                        showToast("Invalid Administrator PIN. Access denied.", "error");
+                        showToast("That PIN can't approve this. Ask a manager.", "error");
                         supervisorPinInput.value = "";
                         supervisorPinInput.focus();
                     }
+                    });
                 });
             }
         }
@@ -6148,15 +6072,15 @@
             function populateForm() {
                 currencySelect.value = state.settings.currency;
                 taxRateInput.value = state.settings.taxRate;
-                const currentPin = state.settings.terminalPin || "1234";
-                pinInput.value = currentPin;
-                updatePinWarning(currentPin);
-
                 const profile = state.settings.userProfile || {};
-                userIdInput.value = profile.id || "EMP-902";
-                userNameInput.value = profile.name || "Alex Mercer";
-                userRoleSelect.value = profile.role || "Manager";
-                userPasswordInput.value = profile.password || "password123";
+                userIdInput.value = profile.id || "";
+                userNameInput.value = profile.name || "";
+                userRoleSelect.value = profile.role || "Cashier";
+                [userIdInput, userNameInput, userRoleSelect].forEach(el => { el.disabled = true; });
+                const isAdminNow = profile.role === "Admin";
+                currencySelect.disabled = !isAdminNow;
+                taxRateInput.disabled = !isAdminNow;
+                document.getElementById("setting-autolock").value = String(state.settings.autoLockMinutes || 5);
 
                 const isCurrentAdmin = userRoleSelect.value === "Admin" || userRoleSelect.value === "Administrator";
                 if (resetSettingsBtn) {
@@ -6225,13 +6149,6 @@
 
             currencySelect.addEventListener("change", updatePreview);
 
-            if (unlockRoleBtn) {
-                unlockRoleBtn.addEventListener("click", () => {
-                    userRoleSelect.disabled = false;
-                    unlockRoleBtn.classList.add("hidden");
-                    showToast("Role selection unlocked.", "success");
-                });
-            }
 
             openBtn.addEventListener("click", () => {
                 populateForm();
@@ -6244,62 +6161,28 @@
 
             saveBtn.addEventListener("click", () => {
                 const selectedLang = document.querySelector("input[name='language']:checked");
-                const newCurrency = currencySelect.value;
-                const newTaxRate = parseFloat(taxRateInput.value) || 8.5;
                 const newLang = selectedLang ? selectedLang.value : state.settings.language;
-                const rawPin = pinInput.value.trim();
+                const autoLock = parseInt(document.getElementById("setting-autolock").value, 10) || 5;
+                const isAdmin = (state.settings.userProfile || {}).role === "Admin";
 
-                // Validate PIN: must be exactly 4 digits
-                if (rawPin && (!/^\d{4}$/.test(rawPin))) {
-                    showToast("PIN must be exactly 4 digits (0–9).", "error");
-                    pinInput.focus();
-                    return;
-                }
-                const newPin = rawPin || "1234";
-
-                const newUserId = userIdInput.value.trim() || "EMP-902";
-                const newUserName = userNameInput.value.trim() || "Alex Mercer";
-                const newUserRole = userRoleSelect.value;
-                const newUserPassword = userPasswordInput.value.trim() || "password123";
-
-                const profileChanged = !state.settings.userProfile ||
-                                       newUserId !== state.settings.userProfile.id ||
-                                       newUserName !== state.settings.userProfile.name ||
-                                       newUserRole !== state.settings.userProfile.role ||
-                                       newUserPassword !== state.settings.userProfile.password;
-
-                const changed = newCurrency !== state.settings.currency ||
-                                newTaxRate !== state.settings.taxRate ||
-                                newLang !== state.settings.language ||
-                                newPin !== state.settings.terminalPin ||
-                                profileChanged;
-
-                state.settings.currency = newCurrency;
-                state.settings.taxRate = Math.max(0, Math.min(100, newTaxRate));
                 state.settings.language = newLang;
-                state.settings.terminalPin = newPin;
-                
-                state.settings.userProfile = {
-                    id: newUserId,
-                    name: newUserName,
-                    role: newUserRole,
-                    password: newUserPassword,
-                    avatar: (state.settings.userProfile && state.settings.userProfile.avatar) || "https://lh3.googleusercontent.com/aida-public/AB6AXuBle3Q8ncL1e_Mh38_1ncnQeqMgRzKH3fQm90egGwO2y_dDO6hd8X3bZ72qZIxoL8oRec2hGo75bJNyscBL-DgEx5NcO15Yb5pxOGmwuCHLD8kJcDhOg30kTUQ8dVdimOH3t5u97AJp1hUpoVU_QS2ix3Jej2K3MHzQ78XxcNbQMEk3rnHl1Wu1g4q0sK06q7uSy2HUXtMp1c1uEHdUngLhtEu_xtSVrRvrOgHXKUdqYzWhRiilvZ5I_OyY1X-eh1dyUbGLDiVgElPA"
-                };
+                state.settings.autoLockMinutes = autoLock;
+                resetIdleTimer();
+
+                // Tax rate and currency belong to the store. Only an Admin can change them, on the server.
+                const newCurrency = currencySelect.value;
+                const newTaxRate = parseFloat(taxRateInput.value);
+                const storeChanged = isAdmin && (newCurrency !== state.settings.currency || newTaxRate !== state.settings.taxRate);
+                if (storeChanged) {
+                    saveStoreSettings({ currency: newCurrency, taxRate: newTaxRate });
+                }
 
                 saveStateToStorage();
                 applyTranslations();
                 updateUserProfileUI();
-
-                if (changed) {
-                    renderCatalog();
-                    renderCart();
-                    renderInventoryTable();
-                    renderReportsTab();
-                    addLogEntry(`Settings updated: ${newCurrency} | ${newLang.toUpperCase()} | Tax ${state.settings.taxRate}%`);
-                    showToast(t("saveSettings") + "", "success");
-                }
-
+                renderCatalog();
+                renderCart();
+                showToast("Settings saved.", "success");
                 dialog.close();
             });
 
@@ -6387,5 +6270,6 @@
             window.addEventListener("DOMContentLoaded", initApp);
         }
     </script>
+    <script src="./commerce.js"></script>
 </body>
 </html>

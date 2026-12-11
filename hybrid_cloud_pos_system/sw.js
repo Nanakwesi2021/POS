@@ -1,7 +1,8 @@
-const CACHE_NAME = 'omnipos-cache-v2';
+const CACHE_NAME = 'omnipos-cache-v3';
 const ASSETS = [
   './',
   './index.html',
+  './commerce.js',
   './manifest.json',
   './pos_icon.png'
 ];
@@ -29,8 +30,8 @@ self.addEventListener('fetch', (e) => {
   // Only same-origin GETs are cached. API calls and third-party assets go straight to the network.
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  // The app shell is network-first so fixes reach registers on the next load; the cache covers offline.
-  if (request.mode === 'navigate' || url.pathname.endsWith('/index.html')) {
+  // The app shell and scripts are network-first so fixes reach registers on the next load; the cache covers offline.
+  if (request.mode === 'navigate' || url.pathname.endsWith('/index.html') || url.pathname.endsWith('.js')) {
     e.respondWith(
       fetch(request)
         .then((response) => {

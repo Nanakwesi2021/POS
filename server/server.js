@@ -1,10 +1,7 @@
 const http = require('http');
 
-const handleAuthRoutes = require('./routes/auth');
-const handleProductRoutes = require('./routes/products');
-const handleOrderRoutes = require('./routes/orders');
-const handleSyncRoutes = require('./routes/sync');
-const handleAuditRoutes = require('./routes/audit');
+const { dispatch } = require('./routes');
+const { HttpError } = require('./errors');
 const { sendJson, requireAuth } = require('./http-utils');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -37,21 +34,13 @@ function applyHeaders(req, res) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Approval-Token');
         res.setHeader('Access-Control-Max-Age', '600');
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cache-Control', 'no-store');
-}
-
-function dispatch(req, res, path, body) {
-    return handleAuthRoutes(req, res, path, body)
-        || handleProductRoutes(req, res, path, body, broadcastEvent)
-        || handleOrderRoutes(req, res, path, body, broadcastEvent)
-        || handleSyncRoutes(req, res, path, body, broadcastEvent)
-        || handleAuditRoutes(req, res, path, body);
 }
 
 const server = http.createServer((req, res) => {
@@ -74,14 +63,14 @@ const server = http.createServer((req, res) => {
         return sendJson(res, 200, {
             status: 'ONLINE',
             service: 'OmniPOS Hybrid-Cloud Server',
-            version: '1.1.0',
+            version: '2.0.0',
             timestamp: new Date().toISOString()
         });
     }
 
     // Server-Sent Events for multi-register sync. EventSource cannot send headers, so the token rides in ?token=.
     if (path === '/api/v1/events' && req.method === 'GET') {
-        if (!requireAuth(req, res, null, parsedUrl)) return;
+        if (!requireAuth(req, res, null, { parsedUrl })) return;
         if (sseClients.size >= MAX_SSE_CLIENTS) {
             return sendJson(res, 503, { success: false, error: 'Too many realtime connections' });
         }
@@ -105,8 +94,11 @@ const server = http.createServer((req, res) => {
         size += chunk.length;
         if (size > MAX_BODY_BYTES) {
             aborted = true;
+            res.setHeader('Connection', 'close');
             sendJson(res, 413, { success: false, error: 'Request body too large' });
-            req.destroy();
+            // Stop reading but let the response reach the client before the socket closes.
+            req.pause();
+            res.on('finish', () => req.destroy());
             return;
         }
         chunks.push(chunk);
@@ -127,9 +119,12 @@ const server = http.createServer((req, res) => {
         }
 
         try {
-            if (dispatch(req, res, path, body)) return;
+            if (dispatch({ req, res, path, url: parsedUrl, body, broadcast: broadcastEvent })) return;
             sendJson(res, 404, { success: false, error: 'Route not found' });
         } catch (err) {
+            if (err instanceof HttpError) {
+                return sendJson(res, err.status, { success: false, error: err.message, ...(err.details || {}) });
+            }
             console.error(`[${new Date().toISOString()}] ${req.method} ${path} failed:`, err);
             if (!res.headersSent) sendJson(res, 500, { success: false, error: 'Internal server error' });
             else res.end();
