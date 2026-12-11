@@ -371,7 +371,16 @@
                 </button>
                 <button id="refund-btn" class="w-full flex items-center gap-4 py-3 text-on-surface hover:text-primary transition-colors text-left">
                     <span class="material-symbols-outlined">assignment_return</span>
-                    <span class="font-label-md text-label-md">Refund a sale</span>
+                    <span class="font-label-md text-label-md">Find a sale</span>
+                </button>
+                <button id="giftcards-btn" class="w-full flex items-center gap-4 py-3 text-on-surface hover:text-primary transition-colors text-left">
+                    <span class="material-symbols-outlined">card_giftcard</span>
+                    <span class="font-label-md text-label-md">Gift cards</span>
+                </button>
+                <button id="backoffice-btn" class="w-full flex items-center gap-4 py-3 text-on-surface hover:text-primary transition-colors text-left hidden">
+                    <span class="material-symbols-outlined">inventory</span>
+                    <span class="font-label-md text-label-md">Back office</span>
+                    <span id="alerts-badge" class="hidden text-[10px] font-semibold px-1.5 py-0.5 rounded bg-error text-on-error"></span>
                 </button>
                 <button id="install-app-btn" class="w-full flex items-center gap-4 py-3 text-on-surface-variant hover:text-primary transition-colors text-left hidden animate-pulse">
                     <span class="material-symbols-outlined text-primary">download</span>
@@ -798,8 +807,8 @@
                             <tr class="bg-surface-container border-b border-outline-variant text-sm font-bold uppercase">
                                 <th class="p-4 pl-6">Customer Name</th>
                                 <th class="p-4">Contact Details</th>
-                                <th class="p-4">Loyalty Tier</th>
-                                <th class="p-4 text-right font-mono">Loyalty Points</th>
+                                <th class="p-4 text-right">Points</th>
+                                <th class="p-4 text-right">Store credit / owes</th>
                                 <th class="p-4 pr-6 text-center">Actions</th>
                             </tr>
                         </thead>
@@ -1383,9 +1392,9 @@
                             <span class="font-bold text-xs text-on-surface">Mobile Money</span>
                         </button>
                         <!-- Gift Card / Store Credit -->
-                        <button id="pm-giftcard" class="pay-method-btn flex flex-col items-center justify-center gap-2 p-3 rounded-xl border border-outline-variant bg-white hover:border-primary transition-all group h-24" data-method="Gift Card">
+                        <button id="pm-giftcard" class="pay-method-btn flex flex-col items-center justify-center gap-2 p-3 rounded-xl border border-outline-variant bg-white hover:border-primary transition-all group h-24" data-method="More">
                             <span class="material-symbols-outlined text-[30px] text-on-surface-variant group-hover:text-primary">card_giftcard</span>
-                            <span class="font-bold text-xs text-on-surface">Gift Card</span>
+                            <span class="font-bold text-xs text-on-surface">Gift card, credit, points…</span>
                         </button>
                         <!-- Split Payment -->
                         <button id="pm-split" class="pay-method-btn flex flex-col items-center justify-center gap-2 p-3 rounded-xl border border-outline-variant bg-white hover:border-primary transition-all group h-24" data-method="Split">
@@ -1506,9 +1515,9 @@
             <!-- Jagged Receipt Container -->
             <div class="w-full max-w-md receipt-jagged border border-outline-variant p-6 rounded-t-xl mb-8">
                 <div class="text-center border-b border-dashed border-outline-variant pb-4 mb-4">
-                    <h3 class="font-bold text-lg text-primary tracking-wide">OMNIPOS RETAIL</h3>
-                    <p class="text-xs text-on-surface-variant mt-1">100 Broadway, New York, NY</p>
-                    <p class="text-[10px] text-on-surface-variant">Station #01 | Register #4829</p>
+                    <h3 id="receipt-store-name" class="font-bold text-lg text-primary tracking-wide">OmniPOS</h3>
+                    <p id="receipt-store-address" class="text-xs text-on-surface-variant mt-1"></p>
+                    <p id="receipt-store-meta" class="text-[10px] text-on-surface-variant"></p>
                 </div>
                 
                 <!-- Receipt Meta -->
@@ -1552,10 +1561,10 @@
             <div class="space-y-3 w-full max-w-md">
                 <!-- Digital Receipt Input Bar -->
                 <div class="bg-surface-container-low border border-outline-variant rounded-xl p-2.5 flex gap-2 items-center shadow-sm">
-                    <input type="text" id="digital-receipt-contact" placeholder="Customer email / mobile number..." class="flex-1 h-9 px-3 bg-white border border-outline-variant rounded-lg text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40">
+                    <input type="text" id="digital-receipt-contact" placeholder="WhatsApp number with country code, or email" class="flex-1 h-9 px-3 bg-white border border-outline-variant rounded-lg text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40">
                     <button type="button" id="send-digital-receipt-btn" class="px-4 py-2 bg-primary text-on-primary font-bold text-xs rounded-lg shadow hover:bg-primary-fixed-dim transition-all flex items-center gap-1.5 shrink-0 cursor-pointer">
                         <span class="material-symbols-outlined text-[16px]">send</span>
-                        <span>Send Digital Receipt</span>
+                        <span>Send by WhatsApp / email</span>
                     </button>
                 </div>
 
@@ -3756,6 +3765,7 @@
             state.paymentEntry = "0.00";
             state.paymentMethod = null;
             state.splits = [];
+            state.tender = null;
             
             elements.payTxId.innerText = `Transaction ID: #TX-${state.currentTxId}`;
             elements.payTotalVal.innerText = fmt(totals.total);
@@ -3916,18 +3926,9 @@
             renderSplitsLedger();
         }
 
-        function finalizeTransaction() {
-            const totals = getOrderTotals();
-
-            // Deduct stock levels in products state with live boundary capping
-            state.cart.forEach(cartItem => {
-                const product = state.products.find(p => p.id === cartItem.product.id);
-                if (product) {
-                    product.stock = Math.max(0, product.stock - cartItem.quantity);
-                }
-            });
-
-            const transactionRecord = {
+        /** The sale as sent to the server. Built once here so every path sends the same record. */
+        function buildTransactionRecord(totals) {
+            return {
                 txId: state.currentTxId,
                 date: new Date().toISOString().split('T')[0],
                 items: state.cart.map(i => ({ id: i.product.id, sku: i.product.sku, name: i.product.name, price: i.product.price, qty: i.quantity })),
@@ -3939,10 +3940,26 @@
                 tax: totals.tax,
                 total: totals.total,
                 customer: state.currentCustomer ? state.currentCustomer.name : "Guest Customer",
-                paymentDetails: (state.splits.length > 0 ? state.splits : [{ method: state.paymentMethod || "Cash", amount: totals.total }])
-                    .map(p => ({ method: normalizePaymentMethod(p.method), amount: Math.round(Number(p.amount) * 100) / 100 })),
+                customerId: state.currentCustomer && state.currentCustomer.serverId ? state.currentCustomer.serverId : undefined,
+                layaway: state.tender && state.tender.layaway ? true : undefined,
+                paymentDetails: (state.tender ? state.tender.payments : state.splits.length > 0 ? state.splits : [{ method: state.paymentMethod || "Cash", amount: totals.total }])
+                    .map(p => ({ method: normalizePaymentMethod(p.method), amount: Math.round(Number(p.amount) * 100) / 100, reference: p.reference || undefined })),
                 discountCode: state.promo && state.discountCode === state.promo.code ? state.discountCode : null,
             };
+        }
+
+        function finalizeTransaction() {
+            const totals = getOrderTotals();
+
+            // Deduct stock levels in products state with live boundary capping
+            state.cart.forEach(cartItem => {
+                const product = state.products.find(p => p.id === cartItem.product.id);
+                if (product) {
+                    product.stock = Math.max(0, product.stock - cartItem.quantity);
+                }
+            });
+
+            const transactionRecord = buildTransactionRecord(totals);
 
             // Log details
             addLogEntry(`COMPLETED TRANSACTION: #${state.currentTxId} Total: ${fmt(totals.total)}`);
@@ -4872,24 +4889,18 @@
             const saveStoreBtn = document.getElementById("admin-save-store-btn");
             if (saveStoreBtn) {
                 saveStoreBtn.addEventListener("click", () => {
-                    state.storeProfile = {
-                        storeName: document.getElementById("admin-store-name").value.trim() || "OmniPOS Store",
-                        branchCode: document.getElementById("admin-branch-code").value.trim() || "BR-MAIN-01",
-                        taxId: document.getElementById("admin-tax-id").value.trim() || "VAT-000",
-                        phone: document.getElementById("admin-phone").value.trim() || "",
-                        address: document.getElementById("admin-address").value.trim() || "",
-                        receiptHeader: document.getElementById("admin-receipt-header").value.trim() || "",
-                        receiptFooter: document.getElementById("admin-receipt-footer").value.trim() || "",
-                        maxDiscount: parseFloat(document.getElementById("admin-max-discount").value) || 25
-                    };
-                    const selectedCurrency = document.getElementById("admin-store-currency").value;
-                    if (selectedCurrency) state.settings.currency = selectedCurrency;
-
-                    saveStateToStorage();
-                    renderCatalog();
-                    renderCart();
-                    showToast("Store configuration saved successfully", "success");
-                    addAuditLogEntry("CONFIG", null, `Updated store configuration profile and currency to ${selectedCurrency}`, "INFO");
+                    // The store profile lives on the server so every register prints the same header.
+                    const val = id => document.getElementById(id).value.trim();
+                    saveStoreSettings({
+                        name: val("admin-store-name"),
+                        branchCode: val("admin-branch-code"),
+                        taxId: val("admin-tax-id"),
+                        phone: val("admin-phone"),
+                        address: val("admin-address"),
+                        receiptFooter: val("admin-receipt-footer"),
+                        maxDiscountPercent: parseFloat(val("admin-max-discount")),
+                        currency: document.getElementById("admin-store-currency").value
+                    });
                 });
             }
 
@@ -4999,21 +5010,7 @@
                 });
             }
 
-            // Digital Receipt Dispatcher
-            const sendDigitalBtn = document.getElementById("send-digital-receipt-btn");
-            const digitalContactInput = document.getElementById("digital-receipt-contact");
-            if (sendDigitalBtn && digitalContactInput) {
-                sendDigitalBtn.addEventListener("click", () => {
-                    const contact = digitalContactInput.value.trim();
-                    if (!contact) {
-                        showToast("Please enter a customer email or phone number.", "error");
-                        return;
-                    }
-                    showToast(`Digital receipt dispatched to ${contact}`, "success");
-                    addAuditLogEntry("DATA", null, `Digital receipt sent to ${contact}`, "INFO");
-                    digitalContactInput.value = "";
-                });
-            }
+            // Digital receipts (WhatsApp / email) are wired in retail.js.
         }
 
         // Render held orders into the held-orders-dialog
@@ -6271,5 +6268,6 @@
         }
     </script>
     <script src="./commerce.js"></script>
+    <script src="./retail.js"></script>
 </body>
 </html>

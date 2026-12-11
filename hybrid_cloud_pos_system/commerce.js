@@ -42,7 +42,11 @@ function apiJson(path, options = {}) {
         .catch(() => ({ ok: false, status: 0, data: { error: "Server unreachable" } }));
 }
 
+const SERVER_METHODS = ["Cash", "Card", "Mobile Money", "QR", "Gift Card", "Store Credit", "Loyalty Points", "On Account"];
+
 function normalizePaymentMethod(method) {
+    const exact = SERVER_METHODS.find(x => x.toLowerCase() === String(method || "").toLowerCase());
+    if (exact) return exact;
     const m = String(method || "").toLowerCase();
     if (m.includes("card") && !m.includes("gift")) return "Card";
     if (m.includes("gift")) return "Gift Card";
@@ -331,9 +335,19 @@ async function withApproval(role, label, run) {
 async function loadStore() {
     const res = await apiJson("/api/v1/store");
     if (!res.ok) return;
-    state.serverStore = res.data.store;
-    state.settings.taxRate = res.data.store.taxRate;
-    state.settings.currency = res.data.store.currency;
+    const store = res.data.store;
+    state.serverStore = store;
+    state.settings.taxRate = store.taxRate;
+    state.settings.currency = store.currency;
+    // Keep the browser copy in step so the Admin form and printed receipts match the server.
+    state.storeProfile = {
+        ...state.storeProfile, storeName: store.name, branchCode: store.branchCode, taxId: store.taxId, phone: store.phone,
+        address: store.address, receiptFooter: store.receiptFooter, maxDiscount: store.maxDiscountPercent
+    };
+    const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text || ""; };
+    set("receipt-store-name", store.name);
+    set("receipt-store-address", store.address);
+    set("receipt-store-meta", [store.taxId && `Tax ID ${store.taxId}`, store.branchCode, `Register ${REGISTER_ID}`].filter(Boolean).join(" · "));
     saveStateToStorage();
     renderCart();
 }
@@ -597,7 +611,7 @@ async function openShiftDialog() {
 // =============================================================================
 
 async function openRefundDialog(prefill = "") {
-    const { dialog, body } = commerceDialog("refund-dialog", "Refund a sale", "max-w-xl");
+    const { dialog, body } = commerceDialog("refund-dialog", "Find a sale", "max-w-2xl");
     if (!dialog.open) dialog.showModal();
     if (!getApiToken() || !isOnline()) {
         body.innerHTML = `<p class="text-sm text-on-surface-variant">Refunds are checked against the original sale on the server, so they need a connection.</p>`;

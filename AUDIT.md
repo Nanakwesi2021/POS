@@ -89,6 +89,16 @@ These need a business decision, a supplier account or hardware, so they aren't b
 6. **HTTPS and hosting.** Put the server behind TLS and set `OMNIPOS_TOKEN_SECRET` and `OMNIPOS_ALLOWED_ORIGINS` before going beyond localhost.
 7. **Tailwind build** (O3) and a Content-Security-Policy (O5).
 
+## Round 3: retail features and their controls
+
+- Gift card numbers come from `crypto.randomInt`, are shown once, and are masked everywhere after (API, exports, logs). Balance checks are throttled like PIN attempts.
+- Every balance (points, store credit, account, gift card) changes only through a ledger entry with who, when and why. Money moves run in a transaction that rolls back if any step fails.
+- Voids and exchanges need manager approval. Voids are limited to the open shift, so a closed Z report never changes.
+- Store credit adjustments and credit limits are manager-only. A sale on account cannot pass the limit.
+- Alerts flag voids, large refunds and discounts, theft/damage and large adjustments, cash variances, price changes on offline sales, and anyone with too many refunds or voids in a day.
+- CSV exports are manager-only, audited, and prefix cells that start with `=`, `+`, `-` or `@` so a spreadsheet won't run them as formulas.
+- The register sends gift card, credit and deposit sales to the server before finishing them. A refused balance stops the sale instead of queueing it offline.
+
 ## Layout and "AI feel"
 
 Applied the Impeccable rules (flat, hairline-first, small radii, no glow, glass or gradients, one accent that means something, short tracked labels, no emoji) to OmniPOS's own identity. I did not reskin it in Impeccable's brand (gold, lacquer, its wordmark).

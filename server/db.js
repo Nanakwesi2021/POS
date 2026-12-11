@@ -10,33 +10,16 @@ const SCHEMA_VERSION = 3;
 const MAX_ITEMS_PER_ORDER = 500;
 const MAX_QTY_PER_LINE = 10000;
 const MAX_AUDIT_ENTRIES = 20000;
-const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Money', 'Gift Card'];
+const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Money', 'QR', 'Gift Card', 'Store Credit', 'Loyalty Points', 'On Account'];
+// Exchange credit is only created by the exchange flow, never sent by a register.
+const REFUND_METHODS = ['Cash', 'Card', 'Mobile Money', 'QR', 'Gift Card', 'Store Credit'];
 const ROLES = ['Cashier', 'Manager', 'Admin'];
-const STOCK_REASONS = ['received', 'count', 'damaged', 'theft', 'return', 'other'];
+const STOCK_REASONS = ['received', 'count', 'damaged', 'theft', 'return', 'expired', 'other'];
 const GENESIS_HASH = '0'.repeat(64);
 
 // ---- helpers ----
 
-// All money is handled in integer cents to avoid floating-point drift.
-const cents = value => Math.round(Number(value) * 100);
-const dollars = c => Math.round(c) / 100;
-
-function isMoney(value) {
-    const n = Number(value);
-    return value !== null && value !== '' && Number.isFinite(n) && n >= 0 && n < 1e9;
-}
-
-function cleanText(value, max = 200) {
-    return String(value ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
-}
-
-function uid(prefix) {
-    return `${prefix}-${crypto.randomUUID()}`;
-}
-
-function today() {
-    return new Date().toISOString().slice(0, 10);
-}
+const { cents, dollars, isMoney, cleanText, uid, today } = require('./util');
 
 /** Rejects PINs that are easy to guess. */
 function checkPinStrength(pin) {
@@ -79,6 +62,13 @@ class PosDatabase {
             shifts: [],
             stockMovements: [],
             auditLogs: [],
+            customers: [],
+            customerLedger: [],
+            giftCards: [],
+            suppliers: [],
+            purchaseOrders: [],
+            stockCounts: [],
+            alerts: [],
             counters: { receipt: 0, refund: 0 }
         };
     }
@@ -119,6 +109,18 @@ class PosDatabase {
         fs.renameSync(tmp, DB_FILE);
     }
 
+    /** Runs fn; if it throws, every change it made in memory and on disk is undone. */
+    transaction(fn) {
+        const snapshot = JSON.stringify(this.data);
+        try {
+            return fn();
+        } catch (err) {
+            this.data = JSON.parse(snapshot);
+            this.save();
+            throw err;
+        }
+    }
+
     nextNumber(counter, prefix) {
         this.data.counters[counter] = (this.data.counters[counter] || 0) + 1;
         return `${prefix}-${String(this.data.counters[counter]).padStart(6, '0')}`;
@@ -135,7 +137,12 @@ class PosDatabase {
     updateStore(updates, actor) {
         const store = this.data.store;
         const text = ['name', 'branchCode', 'taxId', 'address', 'phone', 'receiptFooter'];
-        text.forEach(k => { if (updates[k] !== undefined) store[k] = cleanText(updates[k], 200); });
+        text.forEach(k => {
+            if (updates[k] === undefined) return;
+            const value = cleanText(updates[k], 200);
+            if (k === 'name' && !value) throw new HttpError(400, 'Store name is required');
+            store[k] = value;
+        });
         if (updates.taxRate !== undefined) {
             const rate = Number(updates.taxRate);
             if (!Number.isFinite(rate) || rate < 0 || rate > 50) throw new HttpError(400, 'Tax rate must be between 0 and 50');
@@ -223,6 +230,11 @@ class PosDatabase {
             changes.push('reorder level');
         }
         if (updates.active !== undefined) { product.active = Boolean(updates.active); changes.push(product.active ? 'reactivated' : 'archived'); }
+        if (updates.supplierId !== undefined) {
+            if (updates.supplierId && !this.getSupplier(updates.supplierId)) throw new HttpError(404, 'Supplier not found');
+            product.supplierId = updates.supplierId || null;
+            changes.push('supplier');
+        }
         // Stock is never set directly here: use adjustStock so every change has a reason.
         this.addAuditLog('INVENTORY', `Product ${product.sku} updated: ${changes.join(', ') || 'no changes'}`, actor, 'INFO', false);
         this.save();
@@ -236,7 +248,12 @@ class PosDatabase {
         if (!STOCK_REASONS.includes(reason)) throw new HttpError(400, `Reason must be one of: ${STOCK_REASONS.join(', ')}`);
         if (product.stock + delta < 0) throw new HttpError(409, `Only ${product.stock} in stock`);
         product.stock += delta;
+        this.trimBatches(product);
         const movement = this.recordStockMovement(product, delta, reason, cleanText(note, 200), actor);
+        const threshold = this.alertSettings().adjustmentUnits;
+        if (reason === 'theft' || reason === 'damaged' || Math.abs(delta) >= threshold) {
+            this.raiseAlert('stock_adjustment', `${product.name} (${product.sku}) adjusted by ${delta > 0 ? '+' : ''}${delta}: ${reason}${note ? ` (${cleanText(note, 80)})` : ''}`, actor, product.sku);
+        }
         this.addAuditLog('INVENTORY', `Stock ${delta > 0 ? '+' : ''}${delta} ${product.sku} (${reason})`, actor, reason === 'theft' || reason === 'damaged' ? 'WARN' : 'INFO', false);
         this.save();
         return { product, movement };
@@ -361,7 +378,7 @@ class PosDatabase {
      * open shift. Offline sales (replayed later) are kept even if prices changed since,
      * but the difference is flagged for review.
      */
-    createOrder(orderData, actor, { offline = false } = {}) {
+    createOrder(orderData, actor, { offline = false, exchangeCredit = 0, exchangeRef = null } = {}) {
         if (!orderData || typeof orderData !== 'object') throw new HttpError(400, 'Order must be an object');
 
         const providedId = orderData.txId ?? orderData.txNumber;
@@ -392,28 +409,45 @@ class PosDatabase {
             throw new HttpError(409, 'Prices changed. Refresh the catalog and try again.', { code: 'PRICE_MISMATCH', expected: this.publicQuote(quote) });
         }
 
-        const payments = this.validatePayments(orderData.paymentDetails, charged.total);
+        const customer = orderData.customerId ? this.getCustomer(orderData.customerId) : null;
+        if (orderData.customerId && !customer) throw new HttpError(404, 'Customer not found');
+        const layaway = orderData.layaway === true;
+        if (layaway && !customer) throw new HttpError(400, 'A deposit sale needs a customer');
+        if (layaway && offline) throw new HttpError(409, 'Deposit sales need a connection');
 
-        // Deduct stock by SKU.
+        const payments = this.validatePayments(orderData.paymentDetails, charged.total, { allowPartial: layaway, exchangeCredit });
+        if (layaway) {
+            const minDeposit = Math.round(charged.total * (this.data.store.layawayMinDepositPercent ?? 20) / 100);
+            if (payments.paid < minDeposit) throw new HttpError(422, `A deposit of at least ${dollars(minDeposit).toFixed(2)} is needed`);
+        }
+        this.checkTenders(payments.list, customer);
+
+        // Deduct stock by SKU (deposit sales reserve it straight away).
         quote.lines.forEach(line => {
             const product = this.getProductBySku(line.sku);
             const before = product.stock;
             product.stock = Math.max(0, product.stock - line.qty);
+            this.trimBatches(product);
             this.recordStockMovement(product, product.stock - before, 'sale', '', actor, txId);
             if (before < line.qty) {
                 this.addAuditLog('INVENTORY', `Oversold ${product.sku}: sold ${line.qty}, had ${before}`, actor, 'WARN', false);
             }
         });
 
+        const receiptNo = this.nextNumber('receipt', 'R');
+        const now = new Date().toISOString();
+        this.applyTenders(payments.list, customer, receiptNo, actor, -1);
+        const balanceDue = charged.total - payments.paid;
+
         const order = {
             id: uid('ORD'),
-            receiptNo: this.nextNumber('receipt', 'R'),
+            receiptNo,
             txId,
             registerId,
             shiftId: shift ? shift.id : null,
             cashierId: actor,
-            createdAt: new Date().toISOString(),
-            soldAt: !offline ? new Date().toISOString() : (cleanText(orderData.soldAt, 40) || new Date().toISOString()),
+            createdAt: now,
+            soldAt: !offline ? now : (cleanText(orderData.soldAt, 40) || now),
             offline,
             items: quote.lines.map(({ _unit, _cost, ...l }) => ({ ...l, cost: dollars(_cost) })),
             subtotal: dollars(charged.subtotal),
@@ -422,22 +456,145 @@ class PosDatabase {
             taxRate: quote.taxRate,
             tax: dollars(charged.tax),
             total: dollars(charged.total),
-            payments: payments.list,
+            payments: payments.list.map(p => ({ ...p, at: now, shiftId: shift ? shift.id : null })),
             change: dollars(payments.change),
-            customer: cleanText(orderData.customer, 120) || 'Guest',
+            customer: customer ? customer.name : (cleanText(orderData.customer, 120) || 'Guest'),
+            customerId: customer ? customer.id : null,
             refundedTotal: 0,
-            status: 'completed',
+            balanceDue: dollars(Math.max(0, balanceDue)),
+            status: layaway && balanceDue > 1 ? 'layaway' : 'completed',
+            exchangeOf: exchangeRef,
+            pointsEarned: 0,
             flagged: Math.abs(variance) > 1,
             priceVariance: dollars(variance)
         };
 
         this.data.orders.unshift(order);
+        if (order.status === 'completed') this.earnPoints(order, actor);
         if (order.flagged) {
             this.addAuditLog('FINANCIAL', `Offline sale ${order.receiptNo} charged ${order.total.toFixed(2)}; catalog price is ${dollars(quote._cents.total).toFixed(2)}`, actor, 'WARN', false);
+            this.raiseAlert('price_variance', `Offline sale ${order.receiptNo} charged ${order.total.toFixed(2)} but the catalog price is ${dollars(quote._cents.total).toFixed(2)}`, actor, order.receiptNo);
         }
-        this.addAuditLog('FINANCIAL', `Sale ${order.receiptNo} (${txId}) ${order.total.toFixed(2)}`, actor, 'INFO', false);
+        if (charged.discount && charged.subtotal && charged.discount * 100 / charged.subtotal >= this.alertSettings().discountPercent) {
+            this.raiseAlert('discount', `Sale ${order.receiptNo} had a ${Math.round(charged.discount * 100 / charged.subtotal)}% discount (${order.discount.toFixed(2)})`, actor, order.receiptNo);
+        }
+        this.addAuditLog('FINANCIAL', `Sale ${order.receiptNo} (${txId}) ${order.total.toFixed(2)}${order.status === 'layaway' ? `, deposit ${dollars(payments.paid).toFixed(2)}` : ''}`, actor, 'INFO', false);
         this.save();
         return { order, alreadyProcessed: false };
+    }
+
+    /** Takes a further payment on a deposit (layaway) sale; completes it when fully paid. */
+    addOrderPayment(idOrReceipt, list, registerId, actor) {
+        return this.transaction(() => {
+            const order = this.findOrder(idOrReceipt);
+            if (!order) throw new HttpError(404, 'Sale not found');
+            if (order.status !== 'layaway') throw new HttpError(409, 'This sale has nothing left to pay');
+            const shift = this.getOpenShift(cleanText(registerId, 40) || order.registerId);
+            if (!shift) throw new HttpError(409, 'Open a shift before taking payments', { code: 'NO_OPEN_SHIFT' });
+            const due = cents(order.balanceDue);
+            const payments = this.validatePayments(list, due, { allowPartial: true });
+            if (!payments.paid) throw new HttpError(400, 'Enter an amount');
+            const customer = order.customerId ? this.getCustomer(order.customerId) : null;
+            this.checkTenders(payments.list, customer);
+            this.applyTenders(payments.list, customer, order.receiptNo, actor, -1);
+            const now = new Date().toISOString();
+            payments.list.forEach(p => order.payments.push({ ...p, at: now, shiftId: shift.id }));
+            order.change = dollars(cents(order.change || 0) + payments.change);
+            order.balanceDue = dollars(due - payments.paid);
+            if (cents(order.balanceDue) <= 1) {
+                order.balanceDue = 0;
+                order.status = 'completed';
+                order.completedAt = now;
+                this.earnPoints(order, actor);
+            }
+            this.addAuditLog('FINANCIAL', `Payment ${dollars(payments.paid).toFixed(2)} on ${order.receiptNo}; ${order.balanceDue.toFixed(2)} left`, actor, 'INFO', false);
+            this.save();
+            return { order, change: dollars(payments.change) };
+        });
+    }
+
+    /**
+     * Cancels a sale as if it never happened: same shift only, nothing refunded yet.
+     * Stock, gift cards, store credit, points and account balances are all put back.
+     */
+    voidOrder(idOrReceipt, reason, actor, approvedBy) {
+        const order = this.findOrder(idOrReceipt);
+        if (!order) throw new HttpError(404, 'Sale not found');
+        const why = cleanText(reason, 200);
+        if (!why) throw new HttpError(400, 'A reason is required');
+        if (!['completed', 'layaway'].includes(order.status)) throw new HttpError(409, `A ${order.status.replace('_', ' ')} sale can't be voided`);
+        if (cents(order.refundedTotal || 0) > 0) throw new HttpError(409, 'Part of this sale was refunded. Refund the rest instead.');
+        if (order.exchangeOf) throw new HttpError(409, 'Sales made in an exchange can\'t be voided. Refund them instead.');
+        const shift = order.shiftId ? this.getShift(order.shiftId) : null;
+        if (!shift || shift.status !== 'open') throw new HttpError(409, 'Only sales from the current open shift can be voided. Refund it instead.');
+        if (order.payments.some(p => p.shiftId && p.shiftId !== order.shiftId)) throw new HttpError(409, 'Payments were taken in another shift. Refund it instead.');
+
+        return this.transaction(() => {
+            order.items.forEach(item => {
+                const product = this.getProductBySku(item.sku);
+                if (!product) return;
+                product.stock += item.qty;
+                this.recordStockMovement(product, item.qty, 'void', why, actor, order.receiptNo);
+            });
+            const customer = order.customerId ? this.getCustomer(order.customerId) : null;
+            this.applyTenders(order.payments, customer, order.receiptNo, actor, +1);
+            if (order.pointsEarned && customer) this.ledger(customer, 'points', -order.pointsEarned, order.receiptNo, 'Sale voided', actor);
+            order.status = 'voided';
+            order.voidedAt = new Date().toISOString();
+            order.voidedBy = actor;
+            order.voidApprovedBy = approvedBy;
+            order.voidReason = why;
+            this.addAuditLog('FINANCIAL', `Sale ${order.receiptNo} of ${order.total.toFixed(2)} voided: ${why}. Approved by ${approvedBy}`, actor, 'WARN', false);
+            this.raiseAlert('void', `Sale ${order.receiptNo} (${order.total.toFixed(2)}) was voided: ${why}`, actor, order.receiptNo);
+            this.save();
+            return { order };
+        });
+    }
+
+    /**
+     * Swaps items: the returned lines become credit towards new items. The customer pays
+     * any difference, or gets it back by `balanceMethod`.
+     */
+    exchangeOrder(idOrReceipt, input, actor, approvedBy) {
+        return this.transaction(() => {
+            const original = this.findOrder(idOrReceipt);
+            if (!original) throw new HttpError(404, 'Sale not found');
+            const registerId = cleanText(input.registerId, 40) || original.registerId;
+            if (!this.getOpenShift(registerId)) throw new HttpError(409, 'Open a shift before exchanges', { code: 'NO_OPEN_SHIFT' });
+            if (!Array.isArray(input.items) || !input.items.length) throw new HttpError(400, 'Choose the new items');
+
+            const { refund } = this.refundOrder(original.id, {
+                lines: input.returnLines, reason: input.reason || 'Exchange', method: 'Exchange', restock: input.restock !== false, registerId
+            }, actor, approvedBy, { exchange: true });
+
+            const quote = this.quote(input.items, null);
+            const creditCents = cents(refund.amount);
+            const applied = Math.min(creditCents, quote._cents.total);
+            const extraPaid = (Array.isArray(input.payments) ? input.payments : []).reduce((sum, p) => sum + (isMoney(p && p.amount) ? cents(p.amount) : 0), 0);
+            if (quote._cents.total - applied > 1 && extraPaid + 1 < quote._cents.total - applied) {
+                throw new HttpError(400, `Take ${dollars(quote._cents.total - applied).toFixed(2)} for the difference`);
+            }
+            const { order } = this.createOrder({
+                txId: uid('EXC'), registerId, items: input.items,
+                subtotal: quote.subtotal, discount: 0, tax: quote.tax, total: quote.total,
+                paymentDetails: input.payments || [],
+                customerId: input.customerId || original.customerId || undefined,
+                customer: original.customer
+            }, actor, { exchangeCredit: applied, exchangeRef: original.receiptNo });
+
+            const leftover = creditCents - applied;
+            if (leftover > 0) {
+                const method = REFUND_METHODS.find(m => m.toLowerCase() === String(input.balanceMethod || 'Cash').toLowerCase());
+                if (!method) throw new HttpError(400, 'Invalid method for the money owed back');
+                const customer = order.customerId ? this.getCustomer(order.customerId) : null;
+                this.returnFunds(method, leftover, customer, input.reference, refund.refundNo, actor);
+                refund.paidBack = { method, amount: dollars(leftover) };
+            }
+            refund.exchangeReceiptNo = order.receiptNo;
+            this.addAuditLog('FINANCIAL', `Exchange on ${original.receiptNo}: credit ${refund.amount.toFixed(2)}, new sale ${order.receiptNo} ${order.total.toFixed(2)}`, actor, 'INFO', false);
+            this.save();
+            return { refund, order, owedBack: dollars(leftover) };
+        });
     }
 
     publicQuote(quote) {
@@ -445,22 +602,27 @@ class PosDatabase {
         return { ...rest, lines: lines.map(({ _unit, _cost, ...l }) => l) };
     }
 
-    validatePayments(list, totalCents) {
-        const raw = Array.isArray(list) && list.length ? list.slice(0, 10) : [{ method: 'Cash', amount: dollars(totalCents) }];
+    validatePayments(list, totalCents, { allowPartial = false, exchangeCredit = 0 } = {}) {
+        const owed = totalCents - exchangeCredit;
+        const raw = Array.isArray(list) && list.length ? list.slice(0, 10)
+            : (allowPartial || owed <= 0 ? [] : [{ method: 'Cash', amount: dollars(owed) }]);
         const payments = raw.map(p => {
             if (!p || typeof p !== 'object') throw new HttpError(400, 'Invalid payment');
             const method = PAYMENT_METHODS.find(m => m.toLowerCase() === String(p.method || '').toLowerCase());
             if (!method) throw new HttpError(400, `Payment method must be one of: ${PAYMENT_METHODS.join(', ')}`);
             if (!isMoney(p.amount)) throw new HttpError(400, 'Payment amount must be a non-negative number');
             // Card data never reaches this server: only a processor reference may be stored.
-            return { method, amount: dollars(cents(p.amount)), reference: cleanText(p.reference, 64) || null };
-        });
+            const reference = cleanText(p.reference, 64) || null;
+            if (method === 'Gift Card' && !reference) throw new HttpError(400, 'Enter the gift card number');
+            return { method, amount: dollars(cents(p.amount)), reference };
+        }).filter(p => cents(p.amount) > 0);
+        if (exchangeCredit > 0) payments.unshift({ method: 'Exchange', amount: dollars(exchangeCredit), reference: null });
         const paid = payments.reduce((s, p) => s + cents(p.amount), 0);
-        if (paid + 1 < totalCents) throw new HttpError(400, 'Payments do not cover the total');
-        const change = paid - totalCents;
+        if (!allowPartial && paid + 1 < totalCents) throw new HttpError(400, 'Payments do not cover the total');
+        const change = Math.max(0, paid - totalCents);
         const cashPaid = payments.filter(p => p.method === 'Cash').reduce((s, p) => s + cents(p.amount), 0);
         if (change > 1 && change > cashPaid) throw new HttpError(400, 'Only cash payments can be over the total');
-        return { list: payments, change: Math.max(0, change) };
+        return { list: payments, change, paid: Math.min(paid, totalCents) };
     }
 
     getOrders({ from, to, limit = 200 } = {}) {
@@ -478,13 +640,18 @@ class PosDatabase {
     // Refunds
     // =====================================================================
 
-    refundOrder(idOrReceipt, input, actor, approvedBy) {
+    refundOrder(idOrReceipt, input, actor, approvedBy, { exchange = false } = {}) {
         const order = this.findOrder(idOrReceipt);
         if (!order) throw new HttpError(404, 'Sale not found');
         const reason = cleanText(input.reason, 200);
         if (!reason) throw new HttpError(400, 'A refund reason is required');
-        const method = PAYMENT_METHODS.find(m => m.toLowerCase() === String(input.method || 'Cash').toLowerCase());
-        if (!method) throw new HttpError(400, 'Invalid refund method');
+        if (order.status === 'voided') throw new HttpError(409, 'This sale was voided');
+        if (order.status === 'layaway') throw new HttpError(409, 'Collect the balance before refunding a deposit sale');
+        const method = exchange ? 'Exchange' : REFUND_METHODS.find(m => m.toLowerCase() === String(input.method || 'Cash').toLowerCase());
+        if (!method) throw new HttpError(400, `Refund method must be one of: ${REFUND_METHODS.join(', ')}`);
+        const customer = order.customerId ? this.getCustomer(order.customerId) : null;
+        if (method === 'Store Credit' && !customer) throw new HttpError(400, 'Store credit needs a customer on the sale');
+        if (method === 'Gift Card' && !cleanText(input.reference, 64)) throw new HttpError(400, 'Enter the gift card to refund to');
         if (!Array.isArray(input.lines) || input.lines.length === 0) throw new HttpError(400, 'Choose at least one item to refund');
 
         const shift = this.getOpenShift(cleanText(input.registerId, 40) || order.registerId);
@@ -513,6 +680,7 @@ class PosDatabase {
         const alreadyRefunded = cents(order.refundedTotal || 0);
         const refundable = cents(order.total) - alreadyRefunded;
         const finalAmount = Math.min(amount, refundable);
+        if (finalAmount <= 0) throw new HttpError(409, 'Nothing left to refund on this sale');
 
         lines.forEach(line => {
             if (!line.restock) return;
@@ -540,12 +708,54 @@ class PosDatabase {
             tax: dollars(taxShare),
             amount: dollars(finalAmount)
         };
+        if (method !== 'Exchange') this.returnFunds(method, finalAmount, customer, input.reference, refund.refundNo, actor);
+        // Take back the loyalty points earned on the refunded share.
+        if (order.pointsEarned && customer) {
+            const points = Math.min(customer.loyaltyPoints, Math.floor(order.pointsEarned * finalAmount / (cents(order.total) || 1)));
+            if (points > 0) { this.ledger(customer, 'points', -points, refund.refundNo, 'Refund', actor); refund.pointsReversed = points; }
+        }
         this.data.refunds.unshift(refund);
         order.refundedTotal = dollars(alreadyRefunded + finalAmount);
         order.status = cents(order.refundedTotal) >= cents(order.total) ? 'refunded' : 'partially_refunded';
         this.addAuditLog('FINANCIAL', `Refund ${refund.refundNo} of ${refund.amount.toFixed(2)} on ${order.receiptNo} (${method}): ${reason}. Approved by ${approvedBy}`, actor, 'WARN', false);
+        if (method !== 'Exchange' && finalAmount >= cents(this.alertSettings().refundAmount)) {
+            this.raiseAlert('refund', `Refund ${refund.refundNo} of ${refund.amount.toFixed(2)} on ${order.receiptNo}: ${reason}`, actor, refund.refundNo);
+        }
         this.save();
         return { refund, order };
+    }
+
+    /** Plain-text receipt for WhatsApp, SMS or email. */
+    receiptText(idOrReceipt) {
+        const order = this.findOrder(idOrReceipt);
+        if (!order) throw new HttpError(404, 'Sale not found');
+        const store = this.data.store;
+        const cur = store.currency || '';
+        const money = n => `${cur} ${Number(n).toFixed(2)}`;
+        const lines = [
+            store.name,
+            store.address || null,
+            store.taxId ? `Tax ID ${store.taxId}` : null,
+            '',
+            `Receipt ${order.receiptNo}`,
+            new Date(order.soldAt).toLocaleString('en-GB'),
+            order.customer && order.customer !== 'Guest' ? `Customer: ${order.customer}` : null,
+            '',
+            ...order.items.map(i => `${i.qty} x ${i.name}  ${money(i.lineTotal)}`),
+            '',
+            `Subtotal  ${money(order.subtotal)}`,
+            order.discount ? `Discount${order.discountCode ? ` (${order.discountCode})` : ''}  -${money(order.discount)}` : null,
+            `Tax ${order.taxRate}%  ${money(order.tax)}`,
+            `TOTAL  ${money(order.total)}`,
+            ...order.payments.map(p => `${p.method}  ${money(p.amount)}`),
+            order.change ? `Change  ${money(order.change)}` : null,
+            order.balanceDue ? `Balance due  ${money(order.balanceDue)}` : null,
+            order.pointsEarned ? `Points earned: ${order.pointsEarned}` : null,
+            order.status === 'voided' ? 'VOIDED' : null,
+            '',
+            store.receiptFooter || ''
+        ];
+        return lines.filter(l => l !== null).join('\n').trim();
     }
 
     getRefunds({ from, to } = {}) {
@@ -602,21 +812,26 @@ class PosDatabase {
     }
 
     shiftTotals(shift) {
-        const orders = this.data.orders.filter(o => o.shiftId === shift.id);
+        const live = this.data.orders.filter(o => o.status !== 'voided');
+        const orders = live.filter(o => o.shiftId === shift.id);
         const refunds = this.data.refunds.filter(r => r.shiftId === shift.id);
         const byMethod = {};
         let cashSales = 0;
-        orders.forEach(o => o.payments.forEach(p => {
+        // Payments count in the shift they were taken in (deposit sales can be paid off later).
+        live.forEach(o => o.payments.forEach(p => {
+            if ((p.shiftId || o.shiftId) !== shift.id) return;
             byMethod[p.method] = (byMethod[p.method] || 0) + cents(p.amount);
             if (p.method === 'Cash') cashSales += cents(p.amount);
         }));
         // Change handed back comes out of the drawer.
         const changeGiven = orders.reduce((s, o) => s + cents(o.change || 0), 0);
         if (byMethod.Cash !== undefined) byMethod.Cash -= changeGiven;
-        const cashRefunds = refunds.filter(r => r.method === 'Cash').reduce((s, r) => s + cents(r.amount), 0);
+        const cashRefunds = refunds.reduce((s, r) => s + (r.method === 'Cash' ? cents(r.amount) : 0)
+            + (r.paidBack && r.paidBack.method === 'Cash' ? cents(r.paidBack.amount) : 0), 0);
         const paidIn = shift.cashMovements.filter(m => m.type === 'in').reduce((s, m) => s + cents(m.amount), 0);
         const paidOut = shift.cashMovements.filter(m => m.type === 'out').reduce((s, m) => s + cents(m.amount), 0);
         const expectedCashCents = cents(shift.openingFloat) + cashSales - changeGiven - cashRefunds + paidIn - paidOut;
+        // Exchanges count as a refund of the returned items plus a new sale.
         const gross = orders.reduce((s, o) => s + cents(o.total), 0);
         const refundTotal = refunds.reduce((s, r) => s + cents(r.amount), 0);
         return {
@@ -634,6 +849,7 @@ class PosDatabase {
                 tax: dollars(orders.reduce((s, o) => s + cents(o.tax), 0)),
                 refundsCount: refunds.length,
                 refunds: dollars(refundTotal),
+                voidsCount: this.data.orders.filter(o => o.status === 'voided' && o.shiftId === shift.id).length,
                 netSales: dollars(gross - refundTotal),
                 byMethod: Object.fromEntries(Object.entries(byMethod).map(([k, v]) => [k, dollars(v)])),
                 cash: {
@@ -646,7 +862,9 @@ class PosDatabase {
                     counted: shift.countedCash ?? null,
                     variance: shift.countedCash !== undefined ? dollars(cents(shift.countedCash) - expectedCashCents) : null
                 },
-                movements: shift.cashMovements
+                movements: shift.cashMovements,
+                // Gift cards sold and account repayments taken by card, Mobile Money or QR.
+                otherTakings: shift.otherTakings || []
             }
         };
     }
@@ -669,6 +887,9 @@ class PosDatabase {
         const report = this.shiftTotals(shift).report;
         shift.zReport = report;
         const variance = report.cash.variance;
+        if (Math.abs(variance) >= this.alertSettings().varianceAmount) {
+            this.raiseAlert('cash_variance', `Shift on ${shift.registerId} closed ${variance < 0 ? 'short' : 'over'} by ${Math.abs(variance).toFixed(2)}`, actor, shift.id);
+        }
         this.addAuditLog('CASH', `Shift closed on ${shift.registerId}: expected ${report.cash.expected.toFixed(2)}, counted ${shift.countedCash.toFixed(2)}, variance ${variance.toFixed(2)}`, actor, Math.abs(variance) >= 1 ? 'WARN' : 'INFO', false);
         this.save();
         return report;
@@ -687,7 +908,8 @@ class PosDatabase {
     // =====================================================================
 
     salesSummary({ from, to }) {
-        const orders = this.getOrders({ from, to, limit: 1e9 });
+        const all = this.getOrders({ from, to, limit: 1e9 });
+        const orders = all.filter(o => o.status !== 'voided');
         const refunds = this.getRefunds({ from, to });
         const sum = (list, f) => list.reduce((s, x) => s + cents(f(x)), 0);
         const gross = sum(orders, o => o.total);
@@ -726,6 +948,8 @@ class PosDatabase {
             averageSale: orders.length ? dollars(gross / orders.length) : 0,
             estimatedGrossMargin: dollars(net - tax - cost),
             flaggedSales: orders.filter(o => o.flagged).length,
+            voidsCount: all.length - orders.length,
+            openDeposits: dollars(orders.filter(o => o.status === 'layaway').reduce((s, o) => s + cents(o.balanceDue), 0)),
             byMethod: Object.fromEntries(Object.entries(byMethod).map(([k, v]) => [k, dollars(v)])),
             byCashier: Object.values(byCashier).map(c => ({ ...c, name: names[c.cashierId] || c.cashierId, sales: dollars(c.sales) })).sort((a, b) => b.sales - a.sales),
             byHour: byHour.filter(h => h.count).map(h => ({ ...h, sales: dollars(h.sales) })),
@@ -901,6 +1125,12 @@ class PosDatabase {
     }
 }
 
+// Feature modules add their methods to the database.
+require('./modules/customers').install(PosDatabase.prototype);
+require('./modules/purchasing').install(PosDatabase.prototype);
+require('./modules/insights').install(PosDatabase.prototype);
+
 module.exports = new PosDatabase();
+module.exports.REFUND_METHODS = REFUND_METHODS;
 module.exports.PAYMENT_METHODS = PAYMENT_METHODS;
 module.exports.STOCK_REASONS = STOCK_REASONS;

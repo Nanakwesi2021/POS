@@ -1,8 +1,9 @@
-const CACHE_NAME = 'omnipos-cache-v3';
+const CACHE_NAME = 'omnipos-cache-v4';
 const ASSETS = [
   './',
   './index.html',
   './commerce.js',
+  './retail.js',
   './manifest.json',
   './pos_icon.png'
 ];
