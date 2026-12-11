@@ -1,39 +1,37 @@
 const db = require('../db');
+const { sendJson, requireAuth } = require('../http-utils');
 
 function handleProductRoutes(req, res, path, body, broadcastEvent) {
     if (path === '/api/v1/products' && req.method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, products: db.getProducts() }));
+        if (!requireAuth(req, res)) return true;
+        return sendJson(res, 200, { success: true, products: db.getProducts() });
     }
 
     if (path.startsWith('/api/v1/products/sku/') && req.method === 'GET') {
-        const sku = path.replace('/api/v1/products/sku/', '');
-        const product = db.getProductBySku(sku);
-        if (!product) {
-            res.writeHead(404, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: "Product not found" }));
+        if (!requireAuth(req, res)) return true;
+        let sku;
+        try {
+            sku = decodeURIComponent(path.slice('/api/v1/products/sku/'.length));
+        } catch {
+            return sendJson(res, 400, { success: false, error: 'Malformed SKU' });
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, product }));
+        const product = db.getProductBySku(sku);
+        if (!product) return sendJson(res, 404, { success: false, error: 'Product not found' });
+        return sendJson(res, 200, { success: true, product });
     }
 
     if (path === '/api/v1/products/bulk' && req.method === 'PUT') {
+        const claims = requireAuth(req, res, 'Manager');
+        if (!claims) return true;
         const { products } = body;
         if (!Array.isArray(products)) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: "Array of products expected" }));
+            return sendJson(res, 400, { success: false, error: 'Array of products expected' });
         }
 
         const count = db.bulkUpdateProducts(products);
-        db.addAuditLog("INVENTORY", `Bulk updated ${count} products in catalog`, "ADMIN");
-        
-        // Broadcast stock and price changes to all connected registers in real-time
-        if (typeof broadcastEvent === 'function') {
-            broadcastEvent("CATALOG_UPDATED", { products: db.getProducts() });
-        }
-
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, count, products: db.getProducts() }));
+        db.addAuditLog('INVENTORY', `Bulk updated ${count} products in catalog`, claims.sub);
+        broadcastEvent('CATALOG_UPDATED', { products: db.getProducts() });
+        return sendJson(res, 200, { success: true, count, products: db.getProducts() });
     }
 
     return false;

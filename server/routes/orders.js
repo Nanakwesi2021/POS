@@ -1,34 +1,30 @@
 const db = require('../db');
+const { sendJson, requireAuth } = require('../http-utils');
 
 function handleOrderRoutes(req, res, path, body, broadcastEvent) {
     if (path === '/api/v1/orders' && req.method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, orders: db.getOrders() }));
+        if (!requireAuth(req, res, 'Manager')) return true;
+        return sendJson(res, 200, { success: true, orders: db.getOrders() });
     }
 
     if (path === '/api/v1/orders' && req.method === 'POST') {
-        if (!body || !body.items || body.items.length === 0) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: "Order items cannot be empty" }));
+        const claims = requireAuth(req, res);
+        if (!claims) return true;
+
+        const error = db.validateOrder(body);
+        if (error) return sendJson(res, 400, { success: false, error });
+
+        const result = db.createOrder(body, claims.sub);
+        if (!result.alreadyProcessed) {
+            broadcastEvent('INVENTORY_UPDATED', { products: db.getProducts(), lastTxId: result.order.txId });
         }
 
-        const result = db.createOrder(body);
-
-        // Broadcast inventory depletion to all connected terminals
-        if (typeof broadcastEvent === 'function') {
-            broadcastEvent("INVENTORY_UPDATED", {
-                products: db.getProducts(),
-                lastTxId: result.order.txId
-            });
-        }
-
-        res.writeHead(result.alreadyProcessed ? 200 : 201, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({
+        return sendJson(res, result.alreadyProcessed ? 200 : 201, {
             success: true,
             order: result.order,
             idempotentReplay: result.alreadyProcessed,
-            message: result.alreadyProcessed ? "Order already processed (idempotency key matched)" : "Order created successfully"
-        }));
+            message: result.alreadyProcessed ? 'Order already processed (idempotency key matched)' : 'Order created'
+        });
     }
 
     return false;

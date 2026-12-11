@@ -1,60 +1,56 @@
 const db = require('../db');
+const { issueToken, hasRole, isLocked, recordFailure, recordSuccess, clientKey } = require('../security');
+const { sendJson, requireAuth } = require('../http-utils');
 
 function handleAuthRoutes(req, res, path, body) {
     if (path === '/api/v1/auth/login' && req.method === 'POST') {
+        const key = `login:${clientKey(req)}`;
+        if (isLocked(key)) {
+            return sendJson(res, 429, { success: false, error: 'Too many failed attempts. Try again in a few minutes.' });
+        }
+
         const { email, password, pin } = body;
         let user = null;
-
-        if (pin) {
-            user = db.verifyPin(pin);
-        } else if (email) {
-            const rawUser = db.data.users.find(u => u.email.toLowerCase() === String(email).toLowerCase());
-            if (rawUser && rawUser.password === password) {
-                const { pin: p, password: pass, ...safeUser } = rawUser;
-                user = safeUser;
-            }
-        }
+        if (pin) user = db.verifyPin(pin);
+        else if (email) user = db.verifyPassword(email, password);
 
         if (!user) {
-            res.writeHead(401, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: "Invalid credentials or unauthorized PIN" }));
+            recordFailure(key);
+            db.addAuditLog('SECURITY', 'Failed login attempt', 'UNKNOWN', 'WARN');
+            return sendJson(res, 401, { success: false, error: 'Invalid credentials' });
         }
 
-        db.addAuditLog("SECURITY", `User login successful for ${user.name} (${user.role})`, user.id);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({
-            success: true,
-            user,
-            token: "omnipos_jwt_" + Buffer.from(JSON.stringify({ id: user.id, role: user.role, exp: Date.now() + 86400000 })).toString('base64')
-        }));
+        recordSuccess(key);
+        db.addAuditLog('SECURITY', `Login: ${user.name} (${user.role})`, user.id);
+        return sendJson(res, 200, { success: true, user, token: issueToken(user) });
     }
 
     if (path === '/api/v1/auth/verify-pin' && req.method === 'POST') {
-        const { pin, requiredRole, actionLabel } = body;
-        if (!pin) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: "PIN is required" }));
+        const key = `pin:${clientKey(req)}`;
+        if (isLocked(key)) {
+            return sendJson(res, 429, { success: false, error: 'Too many failed attempts. Try again in a few minutes.' });
         }
 
-        const user = db.verifyPin(pin, requiredRole);
-        if (!user) {
-            db.addAuditLog("SECURITY", `FAILED Supervisor PIN attempt for ${actionLabel || 'Privileged Action'}`, "UNKNOWN", "WARN");
-            res.writeHead(403, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: `Invalid ${requiredRole || 'Administrator'} Security PIN` }));
+        const { pin, actionLabel } = body;
+        const requiredRole = body.requiredRole === 'Administrator' ? 'Admin' : (body.requiredRole || 'Manager');
+        const label = String(actionLabel || 'Privileged action').slice(0, 120);
+        if (!pin) return sendJson(res, 400, { success: false, error: 'PIN is required' });
+
+        const user = db.verifyPin(pin);
+        if (!user || !hasRole(user.role, requiredRole)) {
+            recordFailure(key);
+            db.addAuditLog('SECURITY', `Failed supervisor PIN for ${label}`, 'UNKNOWN', 'WARN');
+            return sendJson(res, 403, { success: false, error: `${requiredRole} PIN required` });
         }
 
-        db.addAuditLog("SECURITY", `Supervisor PIN approved by ${user.name} (${user.role}) for ${actionLabel || 'Privileged Action'}`, user.id);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({
-            success: true,
-            authorizedBy: user,
-            supervisorToken: "override_tok_" + Math.random().toString(36).substring(2, 10)
-        }));
+        recordSuccess(key);
+        db.addAuditLog('SECURITY', `Supervisor override by ${user.name} (${user.role}) for ${label}`, user.id);
+        return sendJson(res, 200, { success: true, authorizedBy: user, supervisorToken: issueToken(user) });
     }
 
     if (path === '/api/v1/auth/users' && req.method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, users: db.getUsers() }));
+        if (!requireAuth(req, res, 'Admin')) return true;
+        return sendJson(res, 200, { success: true, users: db.getUsers() });
     }
 
     return false;

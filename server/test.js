@@ -1,143 +1,182 @@
-const http = require('http');
+const assert = require('assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const http = require('http');
 
-const DB_FILE = path.join(__dirname, 'data', 'pos_database.json');
-if (fs.existsSync(DB_FILE)) {
-    try { fs.unlinkSync(DB_FILE); } catch(e) {}
-}
-
-const db = require('./db');
-db.data.orders = [];
-db.load();
+// Run against a throwaway data directory so tests never touch the real database.
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnipos-test-'));
+process.env.OMNIPOS_DATA_DIR = tmpDir;
+process.env.OMNIPOS_DB_FILE = path.join(tmpDir, 'pos_database.json');
 
 const { server } = require('./server');
-const PORT = 3002;
 
-function request(options, data = null) {
+let PORT;
+
+function request(method, urlPath, { body, token, raw, headers = {} } = {}) {
     return new Promise((resolve, reject) => {
-        const req = http.request({ ...options, port: PORT, host: '127.0.0.1' }, (res) => {
-            let body = '';
-            res.on('data', chunk => { body += chunk; });
+        const req = http.request({ host: '127.0.0.1', port: PORT, path: urlPath, method, headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(body || raw ? { 'Content-Type': 'application/json' } : {}),
+            ...headers
+        } }, res => {
+            let data = '';
+            res.on('data', c => { data += c; });
             res.on('end', () => {
-                try {
-                    resolve({ status: res.statusCode, data: JSON.parse(body) });
-                } catch (e) {
-                    resolve({ status: res.statusCode, raw: body });
-                }
+                let json = null;
+                try { json = JSON.parse(data); } catch { /* not JSON */ }
+                resolve({ status: res.statusCode, data: json, headers: res.headers });
             });
         });
         req.on('error', reject);
-        if (data) req.write(JSON.stringify(data));
+        if (raw !== undefined) req.write(raw);
+        else if (body) req.write(JSON.stringify(body));
         req.end();
     });
 }
 
-async function runTests() {
-    console.log("Starting OmniPOS Clean Backend Integration Test Suite...\n");
-    await new Promise((resolve) => server.listen(PORT, resolve));
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
 
-    try {
-        // 1. Health check
-        console.log("1. Testing GET /api/v1/health...");
-        const health = await request({ path: '/api/v1/health', method: 'GET' });
-        console.assert(health.status === 200, `Health status failed: ${health.status}`);
-        console.assert(health.data.status === "ONLINE", "Health data is not ONLINE");
-        console.log("   ✓ Health check PASSED (ONLINE)");
+const ctx = {};
 
-        // 2. Supervisor PIN Authorization (Valid Admin PIN 1234)
-        console.log("\n2. Testing POST /api/v1/auth/verify-pin (Valid Admin PIN 1234)...");
-        const pinRes = await request({ path: '/api/v1/auth/verify-pin', method: 'POST' }, {
-            pin: "1234",
-            requiredRole: "Administrator",
-            actionLabel: "Role Switcher Test"
-        });
-        console.assert(pinRes.status === 200, `PIN verification failed: ${pinRes.status}`);
-        console.assert(pinRes.data.success === true, "PIN success not true");
-        console.log(`   ✓ PIN verification PASSED: Authorized by ${pinRes.data.authorizedBy.name}`);
-
-        // 3. Supervisor PIN Authorization (Invalid PIN 9999)
-        console.log("\n3. Testing POST /api/v1/auth/verify-pin (Invalid PIN 9999)...");
-        const invalidPinRes = await request({ path: '/api/v1/auth/verify-pin', method: 'POST' }, {
-            pin: "9999",
-            requiredRole: "Administrator"
-        });
-        console.assert(invalidPinRes.status === 403, `Invalid PIN did not return 403: ${invalidPinRes.status}`);
-        console.log("   ✓ Invalid PIN security rejection PASSED (403 Forbidden)");
-
-        // 4. Products Catalog
-        console.log("\n4. Testing GET /api/v1/products...");
-        const productsRes = await request({ path: '/api/v1/products', method: 'GET' });
-        console.assert(productsRes.status === 200, `Products fetch failed: ${productsRes.status}`);
-        console.assert(productsRes.data.products.length > 0, "No products returned");
-        const initialStock = productsRes.data.products[0].stock;
-        console.log(`   ✓ Catalog fetch PASSED (${productsRes.data.products.length} products). Item 1 stock: ${initialStock}`);
-
-        // 5. Idempotent Order Creation & Atomic Stock Deduction
-        console.log("\n5. Testing POST /api/v1/orders (Idempotent Sale Creation)...");
-        const testTxId = 'TX-' + Math.floor(10000 + Math.random() * 90000);
-        const orderPayload = {
-            txId: testTxId,
-            items: [{ id: 1, name: "Artisan Espresso Roast", price: 18.50, qty: 2 }],
-            subtotal: 37.00,
-            discount: 3.70,
-            discountCode: "SAVE10",
-            tax: 2.83,
-            total: 36.13,
-            customer: "John Doe",
-            paymentDetails: [{ method: "Card", amount: 36.13 }]
-        };
-        const orderRes1 = await request({ path: '/api/v1/orders', method: 'POST' }, orderPayload);
-        console.assert(orderRes1.status === 201, `Order creation failed: ${orderRes1.status}`);
-        console.assert(orderRes1.data.idempotentReplay === false, "First order should not be a replay");
-        console.log(`   ✓ Order creation PASSED (Order #${orderRes1.data.order.txId} created)`);
-
-        // Check stock deducted
-        const afterOrderProducts = await request({ path: '/api/v1/products', method: 'GET' });
-        const newStock = afterOrderProducts.data.products[0].stock;
-        console.assert(newStock === initialStock - 2, `Stock deduction failed. Expected ${initialStock - 2}, got ${newStock}`);
-        console.log(`   ✓ Stock deduction verified: ${initialStock} -> ${newStock}`);
-
-        // Replay same order (Idempotency Test)
-        console.log("\n6. Testing POST /api/v1/orders (Idempotency Replay Prevention)...");
-        const orderRes2 = await request({ path: '/api/v1/orders', method: 'POST' }, orderPayload);
-        console.assert(orderRes2.status === 200, `Idempotent replay failed status: ${orderRes2.status}`);
-        console.assert(orderRes2.data.idempotentReplay === true, "Expected idempotentReplay to be true");
-        console.log("   ✓ Idempotent replay protection PASSED (No double-deduction or duplicate charge)");
-
-        // 7. Offline Batch Replay Sync
-        console.log("\n7. Testing POST /api/v1/sync/batch (Offline Transaction Replay)...");
-        const syncPayload = {
-            transactions: [
-                {
-                    txId: 'TX-OFFLINE-' + Math.floor(10000 + Math.random() * 90000),
-                    items: [{ id: 3, name: "Organic Japanese Matcha", price: 29.90, qty: 1 }],
-                    subtotal: 29.90,
-                    tax: 2.54,
-                    total: 32.44,
-                    customer: "Offline Customer"
-                }
-            ]
-        };
-        const syncRes = await request({ path: '/api/v1/sync/batch', method: 'POST' }, syncPayload);
-        console.assert(syncRes.status === 200, `Sync failed: ${syncRes.status}`);
-        console.assert(syncRes.data.processedCount === 1, `Processed count mismatch: ${syncRes.data.processedCount}`);
-        console.log(`   ✓ Offline batch sync PASSED (${syncRes.data.message})`);
-
-        // 8. Audit Logs
-        console.log("\n8. Testing GET /api/v1/audit...");
-        const auditRes = await request({ path: '/api/v1/audit', method: 'GET' });
-        console.assert(auditRes.status === 200, `Audit logs failed: ${auditRes.status}`);
-        console.assert(auditRes.data.logs.length > 0, "No audit logs recorded");
-        console.log(`   ✓ Audit logging PASSED (${auditRes.data.logs.length} immutable events recorded)`);
-
-        console.log("\n🎉 ALL 8 BACKEND INTEGRATION TESTS PASSED WITH 100% SUCCESS AND ZERO WARNINGS!");
-    } finally {
-        server.close();
-    }
-}
-
-runTests().catch(err => {
-    console.error("Test failure:", err);
-    process.exit(1);
+test('health is public', async () => {
+    const r = await request('GET', '/api/v1/health');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.status, 'ONLINE');
 });
+
+test('protected routes reject anonymous requests', async () => {
+    for (const [m, p] of [['GET', '/api/v1/products'], ['POST', '/api/v1/orders'], ['GET', '/api/v1/orders'],
+        ['POST', '/api/v1/sync/batch'], ['GET', '/api/v1/audit'], ['GET', '/api/v1/auth/users'], ['GET', '/api/v1/events']]) {
+        const r = await request(m, p, { body: m === 'POST' ? {} : undefined });
+        assert.equal(r.status, 401, `${m} ${p} should be 401, got ${r.status}`);
+    }
+});
+
+test('forged unsigned token is rejected', async () => {
+    const forged = Buffer.from(JSON.stringify({ sub: 'EMP-901', role: 'Admin', exp: Date.now() + 1e6 })).toString('base64url') + '.AAAA';
+    const r = await request('GET', '/api/v1/orders', { token: forged });
+    assert.equal(r.status, 401);
+});
+
+test('PIN login issues a token and never returns credentials', async () => {
+    const admin = await request('POST', '/api/v1/auth/login', { body: { pin: '1234' } });
+    assert.equal(admin.status, 200);
+    assert.ok(admin.data.token);
+    assert.equal(admin.data.user.pin, undefined);
+    assert.equal(admin.data.user.pinHash, undefined);
+    ctx.admin = admin.data.token;
+
+    const cashier = await request('POST', '/api/v1/auth/login', { body: { pin: '3456' } });
+    assert.equal(cashier.status, 200);
+    ctx.cashier = cashier.data.token;
+});
+
+test('stored database holds hashes, not plaintext credentials', async () => {
+    const stored = fs.readFileSync(process.env.OMNIPOS_DB_FILE, 'utf8');
+    assert.ok(!/"pin"\s*:/.test(stored));
+    assert.ok(!/"password"\s*:/.test(stored));
+    assert.ok(stored.includes('scrypt$'));
+});
+
+test('role checks: cashier cannot bulk-edit, read orders or list users', async () => {
+    assert.equal((await request('PUT', '/api/v1/products/bulk', { token: ctx.cashier, body: { products: [] } })).status, 403);
+    assert.equal((await request('GET', '/api/v1/orders', { token: ctx.cashier })).status, 403);
+    assert.equal((await request('GET', '/api/v1/auth/users', { token: ctx.cashier })).status, 403);
+    const users = await request('GET', '/api/v1/auth/users', { token: ctx.admin });
+    assert.equal(users.status, 200);
+    assert.ok(users.data.users.every(u => !u.pinHash && !u.passwordHash));
+});
+
+test('supervisor PIN: valid admin passes, cashier PIN is refused for admin actions', async () => {
+    const ok = await request('POST', '/api/v1/auth/verify-pin', { body: { pin: '1234', requiredRole: 'Administrator' } });
+    assert.equal(ok.status, 200);
+    const denied = await request('POST', '/api/v1/auth/verify-pin', { body: { pin: '3456', requiredRole: 'Administrator' } });
+    assert.equal(denied.status, 403);
+});
+
+test('order creation deducts stock and is idempotent', async () => {
+    const before = (await request('GET', '/api/v1/products', { token: ctx.cashier })).data.products[0].stock;
+    const order = {
+        txId: 'TX-TEST-1',
+        items: [{ id: 1, name: 'Artisan Espresso Roast', price: 18.5, qty: 2 }],
+        subtotal: 37, discount: 3.7, tax: 2.83, total: 36.13,
+        paymentDetails: [{ method: 'Card', amount: 36.13 }]
+    };
+    const first = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: order });
+    assert.equal(first.status, 201);
+    assert.equal(first.data.order.cashierId, 'EMP-903');
+    const after = (await request('GET', '/api/v1/products', { token: ctx.cashier })).data.products[0].stock;
+    assert.equal(after, before - 2);
+
+    const replay = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: order });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.data.idempotentReplay, true);
+    const afterReplay = (await request('GET', '/api/v1/products', { token: ctx.cashier })).data.products[0].stock;
+    assert.equal(afterReplay, after);
+});
+
+test('order validation rejects bad quantities and mismatched totals', async () => {
+    const negQty = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: { items: [{ id: 1, qty: -5 }], subtotal: 0, tax: 0, total: 0 } });
+    assert.equal(negQty.status, 400);
+    const badTotal = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: { items: [{ id: 1, qty: 1 }], subtotal: 10, tax: 1, total: 0.01 } });
+    assert.equal(badTotal.status, 400);
+});
+
+test('sync batch processes valid transactions and reports rejects without crashing', async () => {
+    const r = await request('POST', '/api/v1/sync/batch', { token: ctx.cashier, body: { transactions: [
+        { txId: 'TX-OFF-1', items: [{ id: 3, qty: 1, price: 29.9 }], subtotal: 29.9, tax: 2.54, total: 32.44 },
+        null,
+        { txId: 'TX-OFF-2', items: 'nope' }
+    ] } });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.processedCount, 1);
+    assert.equal(r.data.rejected.length, 2);
+    assert.equal((await request('GET', '/api/v1/health')).status, 200, 'server must still be up');
+});
+
+test('malformed and oversized bodies are refused', async () => {
+    assert.equal((await request('POST', '/api/v1/orders', { token: ctx.cashier, raw: '{not json' })).status, 400);
+    assert.equal((await request('POST', '/api/v1/orders', { token: ctx.cashier, raw: '[1,2]' })).status, 400);
+    const big = await request('POST', '/api/v1/orders', { token: ctx.cashier, raw: JSON.stringify({ pad: 'x'.repeat(1100000) }) }).catch(() => ({ status: 413 }));
+    assert.equal(big.status, 413);
+});
+
+test('audit entries use the token identity, not the body', async () => {
+    const r = await request('POST', '/api/v1/audit', { token: ctx.cashier, body: { action: 'test', userId: 'EMP-901' } });
+    assert.equal(r.status, 201);
+    assert.equal(r.data.entry.userId, 'EMP-903');
+});
+
+test('CORS only allows configured origins', async () => {
+    const good = await request('GET', '/api/v1/health', { headers: { Origin: 'http://localhost:8080' } });
+    assert.equal(good.headers['access-control-allow-origin'], 'http://localhost:8080');
+    const evil = await request('GET', '/api/v1/health', { headers: { Origin: 'https://evil.example' } });
+    assert.equal(evil.headers['access-control-allow-origin'], undefined);
+});
+
+test('repeated wrong PINs lock the client out', async () => {
+    let last;
+    for (let i = 0; i < 6; i++) last = await request('POST', '/api/v1/auth/login', { body: { pin: '0000' } });
+    assert.equal(last.status, 429);
+});
+
+(async () => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    PORT = server.address().port;
+    let failed = 0;
+    for (const t of tests) {
+        try {
+            await t.fn();
+            console.log(`  ok   ${t.name}`);
+        } catch (err) {
+            failed++;
+            console.log(`  FAIL ${t.name}\n       ${err.message}`);
+        }
+    }
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    console.log(`\n${tests.length - failed}/${tests.length} passed`);
+    process.exit(failed ? 1 : 0);
+})();
