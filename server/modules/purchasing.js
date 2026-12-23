@@ -60,6 +60,8 @@ const methods = {
         return lines.map(l => {
             const product = l && this.getProductBySku(l.sku);
             if (!product) throw new HttpError(422, `Unknown product ${cleanText(l && l.sku, 40)}`);
+            if (product.bundle) throw new HttpError(409, `${product.name} is a bundle: order its parts instead`);
+            if (product.hasVariants) throw new HttpError(409, `Choose a size or colour of ${product.name}`);
             if (seen.has(product.sku)) throw new HttpError(400, `${product.sku} is listed twice`);
             seen.add(product.sku);
             if (!Number.isInteger(l.qty) || l.qty < 1 || l.qty > 1e6) throw new HttpError(400, 'Quantities must be positive whole numbers');
@@ -77,6 +79,7 @@ const methods = {
             poNo: this.nextNumber('purchaseOrder', 'PO'),
             supplierId: supplier.id,
             supplierName: supplier.name,
+            branchId: this.branchFor(input.branchId, { strict: Boolean(input.branchId) }),
             status: 'draft',
             lines: this.cleanPoLines(input.lines),
             notes: cleanText(input.notes, 500),
@@ -141,14 +144,15 @@ const methods = {
                 // Weighted average cost across what's on hand and what arrived.
                 const onHand = Math.max(0, product.stock);
                 product.cost = dollars(Math.round((cents(product.cost || 0) * onHand + cents(unitCost) * l.qty) / (onHand + l.qty)));
-                product.stock += l.qty;
+                const branchId = po.branchId || 'MAIN';
                 const batch = cleanText(l.batch, 40);
                 if (batch || l.expiresOn) {
                     product.batches = product.batches || [];
-                    product.batches.push({ batch: batch || po.poNo, expiresOn: l.expiresOn || null, qty: l.qty, receivedAt: new Date().toISOString(), poNo: po.poNo });
+                    product.batches.push({ batch: batch || po.poNo, expiresOn: l.expiresOn || null, qty: l.qty, branchId, receivedAt: new Date().toISOString(), poNo: po.poNo });
                 }
+                const balance = this.changeStock(product, branchId, l.qty);
                 line.received += l.qty;
-                this.recordStockMovement(product, l.qty, 'received', batch ? `Batch ${batch}` : '', actor, po.poNo);
+                this.recordStockMovement(product, l.qty, 'received', batch ? `Batch ${batch}` : '', actor, po.poNo, branchId, balance);
                 received.push({ sku: line.sku, qty: l.qty, batch: batch || null, expiresOn: l.expiresOn || null, cost: dollars(cents(unitCost)) });
             });
             if (!received.length) throw new HttpError(400, 'Nothing was received');
@@ -161,12 +165,17 @@ const methods = {
     },
 
     // ------------------------------------------------------------ batches and expiry
-    /** Keeps batch quantities within stock, using up the earliest expiry first. */
-    trimBatches(product) {
+    /** Keeps each branch's batch quantities within its stock, using up the earliest expiry first. */
+    trimBatches(product, branchId = null) {
         if (!Array.isArray(product.batches) || !product.batches.length) return;
-        let excess = product.batches.reduce((s, b) => s + b.qty, 0) - Math.max(0, product.stock);
+        if (!branchId) {
+            [...new Set(product.batches.map(b => b.branchId || 'MAIN'))].forEach(id => this.trimBatches(product, id));
+            return;
+        }
+        const mine = product.batches.filter(b => (b.branchId || 'MAIN') === branchId);
+        let excess = mine.reduce((s, b) => s + b.qty, 0) - Math.max(0, this.branchStock(product, branchId));
         if (excess <= 0) return;
-        const order = [...product.batches].sort((a, b) => (a.expiresOn || '9999') .localeCompare(b.expiresOn || '9999'));
+        const order = [...mine].sort((a, b) => (a.expiresOn || '9999').localeCompare(b.expiresOn || '9999'));
         for (const b of order) {
             if (excess <= 0) break;
             const take = Math.min(b.qty, excess);
@@ -181,7 +190,7 @@ const methods = {
         const list = [];
         this.getProducts().forEach(p => (p.batches || []).forEach(b => {
             if (b.expiresOn && b.expiresOn <= limit && b.qty > 0) {
-                list.push({ sku: p.sku, name: p.name, batch: b.batch, expiresOn: b.expiresOn, qty: b.qty, expired: b.expiresOn < today() });
+                list.push({ sku: p.sku, name: p.name, batch: b.batch, branchId: b.branchId || 'MAIN', expiresOn: b.expiresOn, qty: b.qty, expired: b.expiresOn < today() });
             }
         }));
         return list.sort((a, b) => a.expiresOn.localeCompare(b.expiresOn));
@@ -191,18 +200,20 @@ const methods = {
     /** A full or partial stock take. Differences become 'count' adjustments. */
     recordStockCount(input, actor) {
         if (!Array.isArray(input.lines) || !input.lines.length) throw new HttpError(400, 'Enter at least one counted item');
+        const branchId = this.branchFor(input.branchId, { strict: Boolean(input.branchId) });
         return this.transaction(() => {
             const lines = input.lines.slice(0, 5000).map(l => {
                 const product = l && this.getProductBySku(l.sku);
                 if (!product) throw new HttpError(422, `Unknown product ${cleanText(l && l.sku, 40)}`);
                 if (!Number.isInteger(l.counted) || l.counted < 0) throw new HttpError(400, 'Counts must be whole numbers');
-                const expected = product.stock;
+                const expected = this.branchStock(product, branchId);
                 const variance = l.counted - expected;
-                if (variance !== 0) this.adjustStock(product.sku, variance, 'count', cleanText(input.note, 120) || 'Stock count', actor);
+                if (variance !== 0) this.adjustStock(product.sku, variance, 'count', cleanText(input.note, 120) || 'Stock count', actor, branchId);
                 return { sku: product.sku, name: product.name, expected, counted: l.counted, variance, valueVariance: dollars(variance * cents(product.cost || 0)) };
             });
             const count = {
                 id: this.nextNumber('stockCount', 'CNT'),
+                branchId,
                 at: new Date().toISOString(),
                 userId: actor,
                 note: cleanText(input.note, 200),
@@ -226,13 +237,13 @@ const methods = {
     reorderSuggestions() {
         const since = addDays(today(), -SALES_WINDOW_DAYS);
         const sold = {};
-        this.data.orders.filter(o => o.status !== 'voided' && o.soldAt.slice(0, 10) >= since)
+        this.data.orders.filter(o => !['voided', 'cancelled'].includes(o.status) && o.soldAt.slice(0, 10) >= since)
             .forEach(o => o.items.forEach(i => { sold[i.sku] = (sold[i.sku] || 0) + i.qty; }));
         const onOrder = {};
         this.data.purchaseOrders.filter(p => PO_OPEN.includes(p.status))
             .forEach(p => p.lines.forEach(l => { onOrder[l.sku] = (onOrder[l.sku] || 0) + (l.qty - l.received); }));
 
-        return this.getProducts().map(p => {
+        return this.getProducts().filter(p => !p.bundle && !p.hasVariants).map(p => {
             const supplier = p.supplierId ? this.getSupplier(p.supplierId) : null;
             const lead = supplier ? supplier.leadTimeDays : 7;
             const perDay = (sold[p.sku] || 0) / SALES_WINDOW_DAYS;

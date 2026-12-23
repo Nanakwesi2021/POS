@@ -2,7 +2,7 @@ const http = require('http');
 
 const { dispatch } = require('./routes');
 const { HttpError } = require('./errors');
-const { sendJson, requireAuth } = require('./http-utils');
+const { sendJson, sendError, requireAuth } = require('./http-utils');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
@@ -15,11 +15,13 @@ const ALLOWED_ORIGINS = new Set(
         .filter(Boolean)
 );
 
-const sseClients = new Set();
+const sseClients = new Map(); // response -> store id
 
-function broadcastEvent(eventType, payload) {
+/** Sends a live update to the registers of one store only. */
+function publish(storeId, eventType, payload) {
     const message = `event: ${eventType}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const client of sseClients) {
+    for (const [client, sid] of sseClients) {
+        if (sid !== storeId) continue;
         try {
             client.write(message);
         } catch {
@@ -34,7 +36,7 @@ function applyHeaders(req, res) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Approval-Token');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Approval-Token, X-Api-Key');
         res.setHeader('Access-Control-Max-Age', '600');
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -70,7 +72,8 @@ const server = http.createServer((req, res) => {
 
     // Server-Sent Events for multi-register sync. EventSource cannot send headers, so the token rides in ?token=.
     if (path === '/api/v1/events' && req.method === 'GET') {
-        if (!requireAuth(req, res, null, { parsedUrl })) return;
+        const auth = requireAuth(req, res, null, { parsedUrl });
+        if (!auth) return;
         if (sseClients.size >= MAX_SSE_CLIENTS) {
             return sendJson(res, 503, { success: false, error: 'Too many realtime connections' });
         }
@@ -80,7 +83,7 @@ const server = http.createServer((req, res) => {
             'Connection': 'keep-alive'
         });
         res.write(`data: ${JSON.stringify({ type: 'CONNECTED' })}\n\n`);
-        sseClients.add(res);
+        sseClients.set(res, auth.store.id);
         req.on('close', () => sseClients.delete(res));
         return;
     }
@@ -119,15 +122,10 @@ const server = http.createServer((req, res) => {
         }
 
         try {
-            if (dispatch({ req, res, path, url: parsedUrl, body, broadcast: broadcastEvent })) return;
+            if (dispatch({ req, res, path, url: parsedUrl, body, publish })) return;
             sendJson(res, 404, { success: false, error: 'Route not found' });
         } catch (err) {
-            if (err instanceof HttpError) {
-                return sendJson(res, err.status, { success: false, error: err.message, ...(err.details || {}) });
-            }
-            console.error(`[${new Date().toISOString()}] ${req.method} ${path} failed:`, err);
-            if (!res.headersSent) sendJson(res, 500, { success: false, error: 'Internal server error' });
-            else res.end();
+            sendError(req, res, err, path);
         }
     });
 
@@ -143,4 +141,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { server, broadcastEvent };
+module.exports = { server, publish };

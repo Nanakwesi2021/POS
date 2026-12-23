@@ -3,3 +3,6 @@
 
 # Runtime data: holds credential hashes, orders and the token signing secret
 server/data/
+
+# Installed packages
+node_modules/

@@ -49,6 +49,7 @@ const methods = {
             storeCredit: 0,
             accountBalance: 0,
             creditLimit: 0,
+            group: null,
             active: true,
             createdAt: new Date().toISOString(),
             createdBy: actor
@@ -67,6 +68,14 @@ const methods = {
             Object.assign(customer, this.validateContact({ phone: input.phone ?? customer.phone, email: input.email ?? customer.email }, customer.id));
         }
         if (input.notes !== undefined) customer.notes = cleanText(input.notes, 500);
+        if (input.group !== undefined) {
+            // Groups unlock special prices, so only managers set them.
+            if (!canSetLimit) throw new HttpError(403, 'Only a manager can change a customer\'s price group');
+            const group = cleanText(input.group, 30);
+            if (group && !/^[A-Za-z0-9 -]{1,30}$/.test(group)) throw new HttpError(400, 'Group names are 1-30 letters, digits, spaces or dashes');
+            customer.group = group || null;
+            this.addAuditLog('CUSTOMER', `Price group for ${customer.id} set to ${customer.group || 'none'}`, actor, 'WARN', false);
+        }
         if (input.creditLimit !== undefined) {
             if (!canSetLimit) throw new HttpError(403, 'Only a manager can change a credit limit');
             if (!isMoney(input.creditLimit)) throw new HttpError(400, 'Credit limit must be a non-negative amount');
@@ -87,7 +96,7 @@ const methods = {
         const customer = this.getCustomer(id);
         if (!customer) throw new HttpError(404, 'Customer not found');
         const orders = this.data.orders.filter(o => o.customerId === customer.id);
-        const live = orders.filter(o => o.status !== 'voided');
+        const live = orders.filter(o => !['voided', 'cancelled'].includes(o.status));
         const spent = live.reduce((s, o) => s + cents(o.total) - cents(o.refundedTotal || 0), 0);
         const products = {};
         live.forEach(o => o.items.forEach(i => { products[i.name] = (products[i.name] || 0) + i.qty; }));

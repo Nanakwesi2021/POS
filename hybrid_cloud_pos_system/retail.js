@@ -444,6 +444,7 @@ async function openCustomerDetails(id) {
             <select class="${INPUT} w-40" data-f="method">${["Cash", "Card", "Mobile Money", "QR"].map(m => `<option>${m}</option>`).join("")}</select>
             <button class="${BTN_PRIMARY}">Record</button>
         </form>` : ""}
+        ${manager ? priceGroupForm(c.group) : ""}
         ${manager ? `
         <div class="grid grid-cols-2 gap-4 border-t border-outline-variant pt-4">
             <form class="space-y-2" data-role="limit"><label class="text-sm">Credit limit (0 = no credit account)<input type="number" step="0.01" min="0" value="${c.creditLimit}" class="${INPUT} mt-1 font-mono" data-f="limit"></label><button class="${BTN_SECONDARY}">Save limit</button></form>
@@ -464,6 +465,14 @@ async function openCustomerDetails(id) {
         const r = await apiJson(`/api/v1/customers/${encodeURIComponent(id)}/repayments`, { method: "POST", body: JSON.stringify({ amount: Number(f("amount")), method: f("method"), registerId: REGISTER_ID }) });
         if (!r.ok) { showToast(r.data.error || "Repayment refused.", "error"); return; }
         showToast(`Repayment ${r.data.reference} recorded.`, "success"); refreshShift(); reopen();
+    });
+    bind("group", async f => {
+        const group = matchPriceGroup(f("group"));
+        const r = await apiJson(`/api/v1/customers/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ group }) });
+        if (!r.ok) { showToast(r.data.error || "Could not save.", "error"); return; }
+        showToast(group ? `${c.name} now gets ${group} prices.` : `${c.name} pays normal prices.`, "success");
+        if (state.currentCustomer && state.currentCustomer.serverId === id) { state.currentCustomer.group = group || null; renderCart(); }
+        reopen();
     });
     bind("limit", async f => {
         const r = await apiJson(`/api/v1/customers/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ creditLimit: Number(f("limit")) }) });
@@ -601,7 +610,7 @@ async function boOrders(panel, openId = null) {
                 ${suppliers.length ? `<form class="mt-4 space-y-2 border-t border-outline-variant pt-3" data-role="new">
                     <h4 class="text-sm font-semibold">New purchase order</h4>
                     <select class="${INPUT}" data-f="supplier">${suppliers.map(s => `<option value="${escapeHTML(s.id)}">${escapeHTML(s.name)}</option>`).join("")}</select>
-                    <div class="flex gap-2"><select class="${INPUT}" data-f="sku">${state.products.map(p => `<option value="${escapeHTML(p.sku)}">${escapeHTML(p.name)}</option>`).join("")}</select>
+                    <div class="flex gap-2"><select class="${INPUT}" data-f="sku">${state.products.filter(hasOwnStock).map(p => `<option value="${escapeHTML(p.sku)}">${escapeHTML(p.name)}</option>`).join("")}</select>
                         <input type="number" min="1" value="10" class="${INPUT} w-20" data-f="qty"><button type="button" class="${BTN_SECONDARY}" data-role="add">Add</button></div>
                     <div class="text-sm text-on-surface-variant" data-role="lines">No items yet.</div>
                     <button class="${BTN_PRIMARY}">Draft order</button>
@@ -700,7 +709,7 @@ async function boCount(panel) {
     panel.innerHTML = `
         <p class="text-sm text-on-surface-variant">Count what's on the shelf and enter it. Leave a row blank to skip it. Differences are recorded as count adjustments with your name.</p>
         <table class="${TABLE}"><thead><tr><th class="${TH}">Product</th><th class="${TH}">SKU</th><th class="${TH} text-right">System says</th><th class="${TH} text-right">Counted</th></tr></thead><tbody>
-        ${state.products.map(p => `<tr><td class="${TD}">${escapeHTML(p.name)}</td><td class="${TD} font-mono text-xs">${escapeHTML(p.sku)}</td><td class="${TD} text-right">${p.stock}</td>
+        ${state.products.filter(hasOwnStock).map(p => `<tr><td class="${TD}">${escapeHTML(p.name)}</td><td class="${TD} font-mono text-xs">${escapeHTML(p.sku)}</td><td class="${TD} text-right">${p.stock}</td>
             <td class="${TD} text-right"><input type="number" min="0" data-count="${escapeHTML(p.sku)}" class="w-20 h-8 px-2 border border-outline-variant rounded text-right font-mono"></td></tr>`).join("")}
         </tbody></table>
         <div class="flex gap-2 justify-end"><input maxlength="200" placeholder="Note (e.g. monthly count, aisle 3)" class="${INPUT} w-80" data-role="note"><button class="${BTN_PRIMARY}" data-role="save">Save count</button></div>

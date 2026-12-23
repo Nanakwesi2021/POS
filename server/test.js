@@ -10,7 +10,8 @@ process.env.OMNIPOS_DATA_DIR = tmpDir;
 process.env.OMNIPOS_DB_FILE = path.join(tmpDir, 'pos_database.json');
 
 const { server } = require('./server');
-const db = require('./db');
+const stores = require('./stores');
+const db = stores.storeDb(stores.getStore('main'));
 
 let PORT;
 
@@ -563,6 +564,463 @@ test('CORS only allows configured origins', async () => {
     assert.equal(evil.headers['access-control-allow-origin'], undefined);
 });
 
+// ---------------------------------------------------------------- branches
+
+test('branches: plan limit, stock per branch, sales take stock from the shift\'s branch', async () => {
+    const before = db.getProductBySku('CMS-005');
+    assert.equal(before.stock, db.branchStock(before, 'MAIN'), 'older stock became the main branch\'s');
+    assert.equal((await request('POST', '/api/v1/products/CMS-005/adjust', { token: ctx.manager, body: { delta: 20, reason: 'received', note: 'delivery' } })).status, 200);
+    const mainBefore = db.branchStock(db.getProductBySku('CMS-005'), 'MAIN');
+    const b = await request('POST', '/api/v1/branches', { token: ctx.admin, body: { id: 'westside', name: 'Westside' } });
+    assert.equal(b.status, 201);
+    assert.equal(b.data.branch.id, 'WESTSIDE');
+    assert.equal((await request('POST', '/api/v1/branches', { token: ctx.manager, body: { id: 'X2', name: 'X' } })).status, 403);
+
+    // Send 5 mugs to Westside.
+    const t = await request('POST', '/api/v1/transfers', { token: ctx.manager, body: { from: 'MAIN', to: 'WESTSIDE', lines: [{ sku: 'CMS-005', qty: 5 }] } });
+    assert.equal(t.status, 201, JSON.stringify(t.data));
+    assert.equal(t.data.transfer.status, 'in_transit');
+    let p = db.getProductBySku('CMS-005');
+    assert.equal(db.branchStock(p, 'MAIN'), mainBefore - 5);
+    assert.equal(db.branchStock(p, 'WESTSIDE'), 0, 'in transit, not yet at Westside');
+    assert.equal((await request('POST', '/api/v1/transfers', { token: ctx.manager, body: { from: 'MAIN', to: 'WESTSIDE', lines: [{ sku: 'CMS-005', qty: 100000 }] } })).status, 409);
+    const rec = await request('POST', `/api/v1/transfers/${t.data.transfer.transferNo}/receive`, { token: ctx.manager });
+    assert.equal(rec.status, 200);
+    assert.equal((await request('POST', `/api/v1/transfers/${t.data.transfer.transferNo}/receive`, { token: ctx.manager })).status, 409);
+    p = db.getProductBySku('CMS-005');
+    assert.equal(db.branchStock(p, 'WESTSIDE'), 5);
+    assert.equal(p.stock, mainBefore, 'total unchanged by a transfer');
+
+    // A register at Westside sells 2: only Westside stock moves.
+    const shift = await request('POST', '/api/v1/shifts/open', { token: ctx.cashier, body: { registerId: 'WS-01', openingFloat: 50, branchId: 'WESTSIDE' } });
+    assert.equal(shift.status, 201, JSON.stringify(shift.data));
+    assert.equal(shift.data.shift.branchId, 'WESTSIDE');
+    const q = db.quote([{ sku: 'CMS-005', qty: 2 }]);
+    const sale = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: {
+        txId: 'BR-SALE-1', registerId: 'WS-01', items: [{ sku: 'CMS-005', qty: 2 }], subtotal: q.subtotal, discount: 0, tax: q.tax, total: q.total,
+        paymentDetails: [{ method: 'Cash', amount: q.total }], branchId: 'MAIN'
+    } });
+    assert.equal(sale.status, 201, JSON.stringify(sale.data));
+    assert.equal(sale.data.order.branchId, 'WESTSIDE', 'branch comes from the shift, not the request');
+    p = db.getProductBySku('CMS-005');
+    assert.equal(db.branchStock(p, 'WESTSIDE'), 3);
+    assert.equal(db.branchStock(p, 'MAIN'), mainBefore - 5);
+
+    const summary = await request('GET', '/api/v1/reports/summary?branch=WESTSIDE', { token: ctx.manager });
+    assert.equal(summary.data.summary.salesCount, 1);
+    const all = await request('GET', '/api/v1/reports/summary', { token: ctx.manager });
+    assert.ok(all.data.summary.byBranch.some(x => x.branchId === 'WESTSIDE' && x.count === 1));
+    const matrix = await request('GET', '/api/v1/stock-matrix', { token: ctx.manager });
+    assert.equal(matrix.data.products.find(x => x.sku === 'CMS-005').byBranch.WESTSIDE, 3);
+
+    // The main store is on the enterprise plan; a basic store gets one branch.
+    assert.equal((await request('POST', '/api/v1/branches', { token: ctx.admin, body: { id: 'EAST', name: 'East' } })).status, 201);
+
+    // A branch with stock can't be closed; staff tied to a branch can't open shifts elsewhere.
+    assert.equal((await request('PUT', '/api/v1/branches/WESTSIDE', { token: ctx.admin, body: { active: false } })).status, 409);
+    const cashierId = (await request('GET', '/api/v1/auth/me', { token: ctx.cashier })).data.user.id;
+    await request('PUT', `/api/v1/staff/${cashierId}`, { token: ctx.admin, body: { branchId: 'WESTSIDE' } });
+    const elsewhere = await request('POST', '/api/v1/shifts/open', { token: ctx.cashier, body: { registerId: 'MAIN-09', openingFloat: 0, branchId: 'MAIN' } });
+    assert.equal(elsewhere.status, 403);
+    await request('PUT', `/api/v1/staff/${cashierId}`, { token: ctx.admin, body: { branchId: null } });
+    await request('POST', `/api/v1/shifts/${shift.data.shift.id}/close`, { token: ctx.cashier, body: { countedCash: 50 + q.total } });
+});
+
+// ---------------------------------------------------------------- variants, bundles, price breaks
+
+test('variants: each size has its own SKU and stock; the parent cannot be sold', async () => {
+    const parent = await request('POST', '/api/v1/products', { token: ctx.manager, body: { sku: 'TEE-01', name: 'Cotton Tee', price: 20, cost: 8, category: 'Clothing' } });
+    assert.equal(parent.status, 201);
+    const v = await request('POST', '/api/v1/products/TEE-01/variants', { token: ctx.manager, body: { options: [{ Size: 'S' }, { Size: 'M' }, { Size: 'XL', price: 24 }] } });
+    assert.equal(v.status, 201, JSON.stringify(v.data));
+    assert.deepEqual(v.data.variants.map(x => x.sku), ['TEE-01-S', 'TEE-01-M', 'TEE-01-XL']);
+    assert.equal(v.data.variants[2].price, 24);
+    assert.equal(v.data.variants[1].name, 'Cotton Tee (M)');
+    assert.equal((await request('POST', '/api/v1/products/TEE-01/adjust', { token: ctx.manager, body: { delta: 5, reason: 'received' } })).status, 409);
+    assert.equal((await request('POST', '/api/v1/products/TEE-01-M/adjust', { token: ctx.manager, body: { delta: 10, reason: 'received' } })).status, 200);
+    const q = await request('POST', '/api/v1/orders/quote', { token: ctx.cashier, body: { items: [{ sku: 'TEE-01', qty: 1 }] } });
+    assert.equal(q.status, 422);
+    assert.match(q.data.error, /size or colour/);
+});
+
+test('variants: opening stock, price changes and rules reach every size, and clashing codes are numbered', async () => {
+    const m = { token: ctx.manager };
+    await request('POST', '/api/v1/products', { ...m, body: { sku: 'CAP-01', name: 'Cap', price: 10, stock: 7 } });
+    const add = body => request('POST', '/api/v1/products/CAP-01/variants', { ...m, body });
+    const options = [{ Colour: 'Dark Blue', stock: 4 }, { Colour: 'Dark Black', price: 12, stock: 3 }];
+    assert.equal((await add({ options })).status, 409, 'stock on the parent is not dropped silently');
+    const bad = await add({ clearParentStock: true, options: [...options, { Colour: 'dark blue' }] });
+    assert.equal(bad.status, 409);
+    assert.equal(db.getProductBySku('CAP-01').stock, 7, 'a refused change leaves everything as it was');
+    const v = await add({ clearParentStock: true, options });
+    assert.equal(v.status, 201, JSON.stringify(v.data));
+    assert.deepEqual(v.data.variants.map(x => [x.sku, x.stock]), [['CAP-01-DARKBL', 4], ['CAP-01-DARKBL-2', 3]]);
+    assert.equal(db.getProductBySku('CAP-01').stock, 0);
+
+    const r = await request('PUT', '/api/v1/products/CAP-01', { ...m, body: { price: 11, priceTiers: [{ minQty: 5, price: 9 }] } });
+    assert.equal(r.status, 200);
+    const [blue, black] = ['CAP-01-DARKBL', 'CAP-01-DARKBL-2'].map(s => db.getProductBySku(s));
+    assert.deepEqual([blue.price, black.price], [11, 12], 'a size with its own price keeps it');
+    assert.equal(black.priceTiers[0].price, 9);
+
+    await request('PUT', '/api/v1/products/CAP-01-DARKBL-2', { ...m, body: { active: false } });
+    const back = await add({ options: [{ Colour: 'Dark Black', price: 13 }] });
+    assert.equal(back.data.variants[0].sku, 'CAP-01-DARKBL-2', 'a removed size comes back as itself');
+    assert.equal(db.getProductBySku('CAP-01-DARKBL-2').price, 13);
+    const sup = await request('POST', '/api/v1/suppliers', { ...m, body: { name: 'Cap Co' } });
+    assert.equal((await request('POST', '/api/v1/purchase-orders', { ...m, body: { supplierId: sup.data.supplier.id, lines: [{ sku: 'CAP-01', qty: 1 }] } })).status, 409);
+});
+
+test('price breaks and customer-group prices: the lowest applies, and only managers set groups', async () => {
+    const r = await request('PUT', '/api/v1/products/TEE-01-M', { token: ctx.manager, body: { priceTiers: [{ minQty: 3, price: 18 }, { minQty: 10, price: 15 }], groupPrices: { Wholesale: 16 } } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const quote = async (qty, customerId) => (await request('POST', '/api/v1/orders/quote', { token: ctx.cashier, body: { items: [{ sku: 'TEE-01-M', qty }], customerId } })).data.quote.lines[0];
+    assert.equal((await quote(1)).price, 20);
+    assert.equal((await quote(3)).price, 18);
+    assert.equal((await quote(3)).priceRule, '3+ price');
+    assert.equal((await quote(10)).price, 15);
+
+    const c = await request('POST', '/api/v1/customers', { token: ctx.cashier, body: { name: 'Trade Buyer', phone: '+254711000222' } });
+    assert.equal((await request('PUT', `/api/v1/customers/${c.data.customer.id}`, { token: ctx.cashier, body: { group: 'Wholesale' } })).status, 403);
+    assert.equal((await request('PUT', `/api/v1/customers/${c.data.customer.id}`, { token: ctx.manager, body: { group: 'Wholesale' } })).status, 200);
+    assert.equal((await quote(1, c.data.customer.id)).price, 16);
+    assert.equal((await quote(1, c.data.customer.id)).priceRule, 'Wholesale price');
+    assert.equal((await quote(10, c.data.customer.id)).price, 15, 'a better price break still wins');
+
+    // The sale must be charged at that price: the server checks it.
+    const qq = (await request('POST', '/api/v1/orders/quote', { token: ctx.cashier, body: { items: [{ sku: 'TEE-01-M', qty: 1 }], customerId: c.data.customer.id } })).data.quote;
+    const shift = await request('POST', '/api/v1/shifts/open', { token: ctx.cashier, body: { registerId: 'PR-01', openingFloat: 0 } });
+    const sale = { txId: 'GRP-1', registerId: 'PR-01', items: [{ sku: 'TEE-01-M', qty: 1 }], customerId: c.data.customer.id,
+        subtotal: qq.subtotal, discount: 0, tax: qq.tax, total: qq.total, paymentDetails: [{ method: 'Cash', amount: qq.total }] };
+    const ok = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale });
+    assert.equal(ok.status, 201, JSON.stringify(ok.data));
+    const fullPrice = db.quote([{ sku: 'TEE-01-M', qty: 1 }]);
+    const wrong = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: { ...sale, txId: 'GRP-2', customerId: undefined } });
+    assert.equal(wrong.data.code, 'PRICE_MISMATCH', 'group price without the customer is refused');
+    assert.equal(wrong.data.expected.total, fullPrice.total);
+    ctx.prShift = shift.data.shift.id;
+});
+
+test('bundles: priced as one, stock comes from the parts, refunds put the parts back', async () => {
+    const b = await request('POST', '/api/v1/products', { token: ctx.manager, body: { sku: 'GIFT-SET', name: 'Coffee gift set', price: 150, bundle: [{ sku: 'CMP-001', qty: 1 }, { sku: 'CMS-005', qty: 2 }] } });
+    assert.equal(b.status, 201, JSON.stringify(b.data));
+    assert.equal((await request('POST', '/api/v1/products', { token: ctx.manager, body: { sku: 'BAD-SET', name: 'x', price: 1, bundle: [{ sku: 'GIFT-SET', qty: 1 }] } })).status, 400);
+    assert.equal((await request('POST', '/api/v1/products/GIFT-SET/adjust', { token: ctx.manager, body: { delta: 1, reason: 'received' } })).status, 409);
+    const products = (await request('GET', '/api/v1/products', { token: ctx.cashier })).data.products;
+    const set = products.find(p => p.sku === 'GIFT-SET');
+    const maker = db.branchStock(db.getProductBySku('CMP-001'), 'MAIN');
+    const mugs = db.branchStock(db.getProductBySku('CMS-005'), 'MAIN');
+    assert.equal(set.stockByBranch.MAIN, Math.min(maker, Math.floor(mugs / 2)));
+    assert.equal(set.cost, Math.round((db.getProductBySku('CMP-001').cost + 2 * db.getProductBySku('CMS-005').cost) * 100) / 100);
+
+    const setParts = bundle => request('PUT', '/api/v1/products/GIFT-SET', { token: ctx.manager, body: { bundle } });
+    assert.equal((await setParts([{ sku: 'CMP-001', qty: 1 }])).status, 200, 'contents can change while the parts are in stock');
+    assert.equal((await setParts(null)).status, 200);
+    assert.equal(db.getProductBySku('GIFT-SET').stock, 0, 'no phantom stock once it is a normal product');
+    assert.equal((await setParts([{ sku: 'CMP-001', qty: 1 }, { sku: 'CMS-005', qty: 2 }])).status, 200);
+
+    const q = db.quote([{ sku: 'GIFT-SET', qty: 1 }]);
+    assert.equal(q.lines[0].price, 150);
+    const sale = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: {
+        txId: 'SET-1', registerId: 'PR-01', items: [{ sku: 'GIFT-SET', qty: 1 }], subtotal: q.subtotal, discount: 0, tax: q.tax, total: q.total,
+        paymentDetails: [{ method: 'Cash', amount: q.total }] } });
+    assert.equal(sale.status, 201, JSON.stringify(sale.data));
+    assert.equal(db.branchStock(db.getProductBySku('CMP-001'), 'MAIN'), maker - 1);
+    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2);
+
+    const refund = await request('POST', `/api/v1/orders/${sale.data.order.receiptNo}/refund`, { token: ctx.manager, body: {
+        lines: [{ sku: 'GIFT-SET', qty: 1 }], reason: 'Unwanted gift', method: 'Cash', restock: true, registerId: 'PR-01' } });
+    assert.equal(refund.status, 201, JSON.stringify(refund.data));
+    assert.equal(db.branchStock(db.getProductBySku('CMP-001'), 'MAIN'), maker);
+    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), mugs);
+    await request('POST', `/api/v1/shifts/${ctx.prShift}/close`, { token: ctx.cashier, body: { countedCash: 0 } });
+});
+
+// ---------------------------------------------------------------- payments, online orders, assistant
+
+// A stand-in for Safaricom's Daraja API, so M-Pesa can be tested without a real account.
+const fakeDaraja = { pushes: [], queryResult: null };
+const daraja = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url.startsWith('/oauth/v1/generate')) return res.end(JSON.stringify({ access_token: 'fake-token', expires_in: '3599' }));
+        if (req.headers.authorization !== 'Bearer fake-token') { res.statusCode = 401; return res.end('{}'); }
+        const json = JSON.parse(body || '{}');
+        if (req.url === '/mpesa/stkpush/v1/processrequest') {
+            fakeDaraja.pushes.push(json);
+            return res.end(JSON.stringify({ ResponseCode: '0', CheckoutRequestID: `ws_CO_${fakeDaraja.pushes.length}`, MerchantRequestID: 'm1', CustomerMessage: 'ok' }));
+        }
+        if (req.url === '/mpesa/stkpushquery/v1/query') {
+            if (!fakeDaraja.queryResult) { res.statusCode = 500; return res.end(JSON.stringify({ errorMessage: 'The transaction is being processed' })); }
+            return res.end(JSON.stringify(fakeDaraja.queryResult));
+        }
+        res.statusCode = 404;
+        res.end('{}');
+    });
+});
+
+test('M-Pesa: settings are admin-only and secrets never come back', async () => {
+    await new Promise(r => daraja.listen(0, '127.0.0.1', r));
+    process.env.OMNIPOS_MPESA_BASE_URL = `http://127.0.0.1:${daraja.address().port}`;
+    assert.equal((await request('PUT', '/api/v1/payments/settings', { token: ctx.manager, body: { mpesa: { enabled: true } } })).status, 403);
+    assert.equal((await request('PUT', '/api/v1/payments/settings', { token: ctx.admin, body: { mpesa: { enabled: true, shortcode: '174379' } } })).status, 400, 'all credentials needed');
+    const r = await request('PUT', '/api/v1/payments/settings', { token: ctx.admin, body: { mpesa: {
+        enabled: true, environment: 'sandbox', type: 'paybill', shortcode: '174379', consumerKey: 'ck_live_secret', consumerSecret: 'cs_secret', passkey: 'pk_secret' } } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.settings.mpesa.consumerKey, '••••••');
+    assert.ok(!JSON.stringify(r.data).includes('cs_secret'));
+    const stored = fs.readFileSync(process.env.OMNIPOS_DB_FILE, 'utf8');
+    assert.ok(!stored.includes('cs_secret') && !stored.includes('pk_secret'), 'credentials are encrypted at rest');
+    assert.equal(db.paymentConfig('mpesa').passkey, 'pk_secret');
+});
+
+test('M-Pesa: a Mobile Money sale needs a confirmed prompt; confirmations are single-use and amount-checked', async () => {
+    const shift = await request('POST', '/api/v1/shifts/open', { token: ctx.cashier, body: { registerId: 'MP-01', openingFloat: 0 } });
+    const q = db.quote([{ sku: 'CMS-005', qty: 1 }]);
+    const sale = (txId, reference) => request('POST', '/api/v1/orders', { token: ctx.cashier, body: {
+        txId, registerId: 'MP-01', items: [{ sku: 'CMS-005', qty: 1 }], subtotal: q.subtotal, discount: 0, tax: q.tax, total: q.total,
+        paymentDetails: [{ method: 'Mobile Money', amount: q.total, reference }] } });
+
+    const typedIn = await sale('MP-SALE-0', 'QWE123TYPED');
+    assert.equal(typedIn.data.code, 'PAYMENT_NOT_CONFIRMED');
+
+    assert.equal((await request('POST', '/api/v1/payments/mpesa', { token: ctx.cashier, body: { amount: q.total, phone: '12345' } })).status, 400);
+    const push = await request('POST', '/api/v1/payments/mpesa', { token: ctx.cashier, body: { amount: q.total, phone: '0712 345 678', registerId: 'MP-01' } });
+    assert.equal(push.status, 201, JSON.stringify(push.data));
+    const sent = fakeDaraja.pushes.at(-1);
+    assert.equal(sent.PhoneNumber, '254712345678');
+    assert.equal(sent.Amount, Math.ceil(q.total));
+    assert.equal(Buffer.from(sent.Password, 'base64').toString(), `174379pk_secret${sent.Timestamp}`);
+    assert.ok(push.data.intent.phone.includes('•'), 'phone masked');
+    const intent = db.getIntent(push.data.intent.id);
+
+    // Still waiting: Daraja answers "being processed".
+    assert.equal((await request('GET', `/api/v1/payments/${intent.id}`, { token: ctx.cashier })).data.intent.status, 'pending');
+    assert.equal((await sale('MP-SALE-1', intent.id)).data.code, 'PAYMENT_NOT_CONFIRMED');
+
+    // A forged callback with the wrong secret or wrong amount changes nothing / fails it.
+    const cbPath = token => `/api/v1/payments/mpesa/callback/main/${intent.id}/${token}`;
+    const callback = amount => ({ Body: { stkCallback: { MerchantRequestID: 'm1', CheckoutRequestID: intent.checkoutRequestId, ResultCode: 0, ResultDesc: 'ok',
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: amount }, { Name: 'MpesaReceiptNumber', Value: 'SKL7ABC123' }, { Name: 'PhoneNumber', Value: 254712345678 }] } } } });
+    await request('POST', cbPath('0'.repeat(48)), { body: callback(intent.amount) });
+    assert.equal(db.getIntent(intent.id).status, 'pending');
+    const ok = await request('POST', cbPath(intent.callbackToken), { body: callback(intent.amount) });
+    assert.equal(ok.data.ResultCode, 0);
+    assert.equal(db.getIntent(intent.id).status, 'confirmed');
+    assert.equal(db.getIntent(intent.id).receipt, 'SKL7ABC123');
+
+    const paid = await sale('MP-SALE-2', intent.id);
+    assert.equal(paid.status, 201, JSON.stringify(paid.data));
+    assert.equal(paid.data.order.payments[0].confirmation, 'SKL7ABC123');
+    assert.match((await sale('MP-SALE-3', intent.id)).data.error, /already used/);
+
+    // Wrong amount in the callback fails the payment and raises an alert.
+    const push2 = await request('POST', '/api/v1/payments/mpesa', { token: ctx.cashier, body: { amount: 50, phone: '+254712345678' } });
+    const i2 = db.getIntent(push2.data.intent.id);
+    await request('POST', `/api/v1/payments/mpesa/callback/main/${i2.id}/${i2.callbackToken}`, { body: { Body: { stkCallback: { CheckoutRequestID: i2.checkoutRequestId, ResultCode: 0, ResultDesc: 'ok', CallbackMetadata: { Item: [{ Name: 'Amount', Value: 1 }] } } } } });
+    assert.equal(db.getIntent(i2.id).status, 'failed');
+
+    // Without a callback, the status check confirms it.
+    const push3 = await request('POST', '/api/v1/payments/mpesa', { token: ctx.cashier, body: { amount: 20, phone: '0712345678' } });
+    fakeDaraja.queryResult = { ResultCode: '0', ResultDesc: 'The service request is processed successfully.' };
+    assert.equal((await request('GET', `/api/v1/payments/${push3.data.intent.id}`, { token: ctx.cashier })).data.intent.status, 'confirmed');
+    fakeDaraja.queryResult = null;
+
+    const rec = await request('GET', '/api/v1/reports/reconciliation', { token: ctx.manager });
+    assert.equal(rec.status, 200);
+    assert.ok(rec.data.reconciliation.mpesa.receivedWithoutSale.some(x => x.id === push3.data.intent.id), 'money received with no sale is listed');
+    assert.equal((await request('GET', '/api/v1/reports/reconciliation', { token: ctx.cashier })).status, 403);
+
+    await request('PUT', '/api/v1/payments/settings', { token: ctx.admin, body: { mpesa: { enabled: false } } });
+    await request('POST', `/api/v1/shifts/${shift.data.shift.id}/close`, { token: ctx.cashier, body: { countedCash: 0 } });
+    daraja.close();
+});
+
+test('online store: API keys, catalog, click-and-collect with server prices, and stock webhooks', async () => {
+    assert.equal((await request('POST', '/api/v1/api-keys', { token: ctx.manager, body: { name: 'Website' } })).status, 403);
+    const k = await request('POST', '/api/v1/api-keys', { token: ctx.admin, body: { name: 'Website' } });
+    assert.equal(k.status, 201);
+    const key = k.data.key.key;
+    assert.match(key, /^opk_main_/);
+    assert.ok(!JSON.stringify((await request('GET', '/api/v1/api-keys', { token: ctx.admin })).data).includes(key), 'full key shown once');
+    assert.ok(!fs.readFileSync(process.env.OMNIPOS_DB_FILE, 'utf8').includes(key), 'only a hash is stored');
+
+    assert.equal((await request('GET', '/api/v1/online/catalog', { headers: { 'X-Api-Key': 'opk_main_' + 'x'.repeat(30) } })).status, 401);
+    assert.equal((await request('GET', '/api/v1/online/catalog', { token: ctx.admin })).status, 401, 'staff tokens are not API keys');
+    const cat = await request('GET', '/api/v1/online/catalog', { headers: { 'X-Api-Key': key } });
+    assert.equal(cat.status, 200);
+    assert.ok(cat.data.products.some(p => p.sku === 'CMS-005' && p.byBranch.MAIN >= 0));
+    assert.equal((await request('GET', '/api/v1/products', { headers: { 'X-Api-Key': key } })).status, 401, 'API keys reach only online routes');
+
+    // Webhook receiver.
+    const hooks = [];
+    const receiver = http.createServer((req, res) => { let b = ''; req.on('data', c => { b += c; }); req.on('end', () => { hooks.push({ body: b, sig: req.headers['x-omnipos-signature'] }); res.end('ok'); }); });
+    await new Promise(r => receiver.listen(0, '127.0.0.1', r));
+    process.env.OMNIPOS_WEBHOOK_DELAY_MS = '0';
+    const settings = await request('PUT', '/api/v1/online/settings', { token: ctx.admin, body: { webhookUrl: `http://127.0.0.1:${receiver.address().port}/hook` } });
+    assert.equal(settings.status, 200, JSON.stringify(settings.data));
+    const secret = settings.data.settings.webhookSecret;
+    assert.ok(secret);
+
+    const mugs = db.branchStock(db.getProductBySku('CMS-005'), 'MAIN');
+    const order = { externalId: 'WC-1001', customer: { name: 'Online Olive', phone: '+254722000333' }, items: [{ sku: 'CMS-005', qty: 2, price: 0.01 }], fulfilment: 'pickup', branchId: 'MAIN', paid: true, paymentReference: 'stripe_pi_1' };
+    const placed = await request('POST', '/api/v1/online/orders', { headers: { 'X-Api-Key': key }, body: order });
+    assert.equal(placed.status, 201, JSON.stringify(placed.data));
+    assert.equal(placed.data.order.status, 'awaiting_pickup');
+    assert.equal(placed.data.order.items[0].price, db.getProductBySku('CMS-005').price, 'price from the catalog, not the website');
+    assert.equal(placed.data.order.balanceDue, 0);
+    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2, 'stock reserved at the branch');
+    const again = await request('POST', '/api/v1/online/orders', { headers: { 'X-Api-Key': key }, body: order });
+    assert.equal(again.data.alreadyProcessed, true);
+    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2, 'resending does not reserve twice');
+
+    // Webhooks are batched per store (an earlier sale may already have one queued), so wait for it.
+    for (let i = 0; i < 50 && !hooks.length; i++) await new Promise(r => setTimeout(r, 100));
+    assert.ok(hooks.length >= 1, 'website told about the stock change');
+    const expected = require('crypto').createHmac('sha256', secret).update(hooks[0].body).digest('hex');
+    assert.equal(hooks[0].sig, `sha256=${expected}`);
+    receiver.close();
+    delete process.env.OMNIPOS_WEBHOOK_DELAY_MS;
+
+    // At the store: refunds wait for handover; mark ready; collect.
+    const receipt = placed.data.order.receiptNo;
+    const queue = await request('GET', '/api/v1/online-orders', { token: ctx.cashier });
+    assert.ok(queue.data.orders.some(o => o.receiptNo === receipt));
+    assert.equal((await request('POST', `/api/v1/orders/${receipt}/refund`, { token: ctx.manager, body: { lines: [{ sku: 'CMS-005', qty: 1 }], reason: 'x', method: 'Cash' } })).status, 409);
+    assert.equal((await request('POST', `/api/v1/online-orders/${receipt}/ready`, { token: ctx.cashier })).data.order.status, 'ready');
+    const done = await request('POST', `/api/v1/online-orders/${receipt}/collect`, { token: ctx.cashier });
+    assert.equal(done.data.order.status, 'completed');
+    assert.equal((await request('GET', '/api/v1/online/orders/WC-1001', { headers: { 'X-Api-Key': key } })).data.order.status, 'completed');
+
+    // Pay at pickup: the balance must be taken first. Cancelling puts stock back (manager only).
+    const unpaid = await request('POST', '/api/v1/online/orders', { headers: { 'X-Api-Key': key }, body: { ...order, externalId: 'WC-1002', paid: false } });
+    const r2 = unpaid.data.order.receiptNo;
+    assert.equal(unpaid.data.order.balanceDue, unpaid.data.order.total);
+    assert.equal((await request('POST', `/api/v1/online-orders/${r2}/collect`, { token: ctx.cashier })).data.code, 'BALANCE_DUE');
+    assert.equal((await request('POST', `/api/v1/online-orders/${r2}/cancel`, { token: ctx.cashier, body: { reason: 'No-show' } })).status, 403);
+    const before = db.branchStock(db.getProductBySku('CMS-005'), 'MAIN');
+    const cancelled = await request('POST', `/api/v1/online-orders/${r2}/cancel`, { token: ctx.manager, body: { reason: 'No-show' } });
+    assert.equal(cancelled.data.order.status, 'cancelled');
+    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), before + 2);
+
+    const revoked = await request('POST', `/api/v1/api-keys/${k.data.key.id}/revoke`, { token: ctx.admin });
+    assert.equal(revoked.status, 200);
+    assert.equal((await request('GET', '/api/v1/online/catalog', { headers: { 'X-Api-Key': key } })).status, 401);
+});
+
+test('assistant: managers only; explains setup when the SDK or key is missing', async () => {
+    assert.equal((await request('POST', '/api/v1/assistant', { token: ctx.cashier, body: { question: 'How are sales?' } })).status, 403);
+    const ctxJson = require('./assistant').businessContext(db);
+    assert.ok(ctxJson.last30Days.salesCount > 0);
+    assert.ok(!JSON.stringify(ctxJson).includes('+254'), 'no customer phone numbers are sent');
+    const r = await request('POST', '/api/v1/assistant', { token: ctx.manager, body: { question: 'How are sales?' } });
+    let sdk = true;
+    try { require.resolve('@anthropic-ai/sdk'); } catch { sdk = false; }
+    if (!sdk || !process.env.ANTHROPIC_API_KEY) {
+        assert.equal(r.status, 503);
+        assert.equal(r.data.code, 'ASSISTANT_OFF');
+    }
+});
+
+// ---------------------------------------------------------------- multi-store hosting
+
+test('operators sign in to the platform; staff tokens cannot use platform routes', async () => {
+    assert.throws(() => stores.addOperator('ops@example.test', 'Ops', 'short'), /12 characters/);
+    stores.addOperator('ops@example.test', 'Ops', 'correct horse battery');
+    assert.equal((await request('POST', '/api/v1/platform/login', { body: { email: 'ops@example.test', password: 'wrong password!!' } })).status, 401);
+    const ok = await request('POST', '/api/v1/platform/login', { body: { email: 'ops@example.test', password: 'correct horse battery' } });
+    assert.equal(ok.status, 200);
+    ctx.operator = ok.data.token;
+    assert.equal((await request('GET', '/api/v1/platform/stores', { token: ctx.admin })).status, 401);
+    assert.equal((await request('GET', '/api/v1/products', { token: ctx.operator })).status, 401);
+    const list = await request('GET', '/api/v1/platform/stores', { token: ctx.operator });
+    assert.equal(list.data.stores.length, 1);
+    assert.equal(list.data.stores[0].code, 'MAIN');
+    assert.ok(list.data.stores[0].usage.orders > 0);
+    assert.equal(list.data.stores[0].file, undefined, 'file paths are not exposed');
+});
+
+test('a new store starts empty with a one-time admin PIN, and its data is separate', async () => {
+    const created = await request('POST', '/api/v1/platform/stores', { token: ctx.operator, body: { name: 'Corner Shop', ownerName: 'Grace W', code: 'CORNER', currency: 'KES', taxRate: 16 } });
+    assert.equal(created.status, 201);
+    assert.equal(created.data.store.status, 'trial');
+    assert.match(created.data.adminPin, /^\d{6}$/);
+    ctx.storeB = created.data.store.id;
+    assert.equal((await request('POST', '/api/v1/platform/stores', { token: ctx.operator, body: { name: 'Again', ownerName: 'X', code: 'corner' } })).status, 409);
+
+    // With two stores, sign-in needs the store code.
+    const noCode = await request('POST', '/api/v1/auth/login', { body: { pin: created.data.adminPin } });
+    assert.equal(noCode.data.code, 'STORE_REQUIRED');
+    const first = await request('POST', '/api/v1/auth/login', { body: { pin: created.data.adminPin, storeCode: 'corner' } });
+    assert.equal(first.status, 200);
+    assert.equal(first.data.mustChangePin, true);
+    assert.equal(first.data.store.code, 'CORNER');
+    const changed = await request('POST', '/api/v1/auth/change-pin', { token: first.data.token, body: { currentPin: created.data.adminPin, newPin: '7391' } });
+    assert.equal(changed.status, 200, 'the same PIN may be used in another store');
+    ctx.adminB = changed.data.token;
+    assert.equal((await request('POST', '/api/v1/branches', { token: ctx.adminB, body: { id: 'SECOND', name: 'Second' } })).status, 402, 'basic plan: one branch');
+
+    const products = await request('GET', '/api/v1/products', { token: ctx.adminB });
+    assert.equal(products.data.products.length, 0, 'no demo catalog');
+    const store = await request('GET', '/api/v1/store', { token: ctx.adminB });
+    assert.equal(store.data.store.currency, 'KES');
+    assert.equal(store.data.store.taxRate, 16);
+    assert.equal((await request('GET', '/api/v1/orders', { token: ctx.adminB })).data.orders.length, 0);
+    assert.equal((await request('GET', `/api/v1/orders/${ctx.saleReceipt}`, { token: ctx.adminB })).status, 404, 'cannot open another store\'s sale');
+    assert.equal((await request('GET', `/api/v1/customers/${ctx.customer}`, { token: ctx.adminB })).status, 404);
+
+    // Main store sign-in still works with its own code.
+    const main = await request('POST', '/api/v1/auth/login', { body: { pin: '7391', storeCode: 'MAIN' } });
+    assert.equal(main.status, 200);
+    assert.equal(main.data.user.name, 'Sarah Jenkins');
+});
+
+test('approval tokens from one store do not work in another', async () => {
+    const approval = await request('POST', '/api/v1/auth/verify-pin', { token: ctx.adminB, body: { pin: '7391', requiredRole: 'Manager', actionLabel: 'test' } });
+    assert.equal(approval.status, 200);
+    const shift = await request('POST', '/api/v1/shifts/open', { token: ctx.cashier, body: { registerId: 'REG-X', openingFloat: 10 } });
+    const out = await request('POST', `/api/v1/shifts/${shift.data.shift.id}/cash`, {
+        token: ctx.cashier, body: { type: 'out', amount: 1, reason: 'test' }, headers: { 'X-Approval-Token': approval.data.approvalToken }
+    });
+    assert.equal(out.status, 403);
+});
+
+test('suspended or expired stores cannot trade until paid', async () => {
+    const sus = await request('PUT', `/api/v1/platform/stores/${ctx.storeB}`, { token: ctx.operator, body: { status: 'suspended' } });
+    assert.equal(sus.status, 200);
+    const blocked = await request('GET', '/api/v1/products', { token: ctx.adminB });
+    assert.equal(blocked.status, 402);
+    assert.equal(blocked.data.reason, 'suspended');
+    assert.equal((await request('POST', '/api/v1/auth/login', { body: { pin: '7391', storeCode: 'CORNER' } })).status, 402);
+
+    await request('PUT', `/api/v1/platform/stores/${ctx.storeB}`, { token: ctx.operator, body: { status: 'active', paidUntil: '2020-01-01' } });
+    const expired = await request('GET', '/api/v1/products', { token: ctx.adminB });
+    assert.equal(expired.data.reason, 'expired');
+
+    const paid = await request('POST', `/api/v1/platform/stores/${ctx.storeB}/payments`, { token: ctx.operator, body: { months: 3, amount: 45, reference: 'MPESA-ABC' } });
+    assert.equal(paid.status, 201);
+    assert.ok(paid.data.store.paidUntil > new Date().toISOString().slice(0, 10));
+    assert.equal(paid.data.store.payments[0].amount, 45);
+    assert.equal((await request('GET', '/api/v1/products', { token: ctx.adminB })).status, 200);
+});
+
+test('self-serve signup is off unless enabled', async () => {
+    assert.equal((await request('POST', '/api/v1/platform/signup', { body: { storeName: 'X', ownerName: 'Y' } })).status, 404);
+    process.env.OMNIPOS_ALLOW_SIGNUP = '1';
+    const r = await request('POST', '/api/v1/platform/signup', { body: { storeName: 'Kiosk', ownerName: 'Sam' } });
+    delete process.env.OMNIPOS_ALLOW_SIGNUP;
+    assert.equal(r.status, 201);
+    assert.equal(r.data.store.status, 'trial');
+    assert.ok(r.data.store.daysLeft >= 13);
+});
+
+test('each store gets a daily backup', async () => {
+    const dir = path.join(tmpDir, 'backups', 'pos_database');
+    assert.ok(fs.existsSync(dir) && fs.readdirSync(dir).some(f => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)));
+});
+
 test('guessing gift card numbers locks the client out', async () => {
     let last;
     for (let i = 0; i < 6; i++) last = await request('POST', '/api/v1/gift-cards/balance', { token: ctx.cashier, body: { code: String(1000000000000000 + i) } });
@@ -571,7 +1029,7 @@ test('guessing gift card numbers locks the client out', async () => {
 
 test('repeated wrong PINs lock the client out', async () => {
     let last;
-    for (let i = 0; i < 6; i++) last = await request('POST', '/api/v1/auth/login', { body: { pin: '0000' } });
+    for (let i = 0; i < 6; i++) last = await request('POST', '/api/v1/auth/login', { body: { pin: '0000', storeCode: 'MAIN' } });
     assert.equal(last.status, 429);
 });
 

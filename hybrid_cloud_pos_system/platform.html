@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>OmniPOS · Stores</title>
+<style>
+    :root {
+        --ink: #1b1f24; --muted: #5d6670; --line: #dde1e5; --bg: #f6f7f8; --card: #fff;
+        --accent: #0b6e4f; --accent-ink: #fff; --warn: #9a5b00; --bad: #b3261e; --radius: 6px;
+        font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 12px 24px; background: var(--card); border-bottom: 1px solid var(--line); }
+    header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+    main { max-width: 1200px; margin: 0 auto; padding: 24px; }
+    h2 { font-size: 15px; margin: 0 0 12px; }
+    .muted { color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+    .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+    label { display: block; font-size: 13px; color: var(--muted); }
+    input, select { display: block; width: 100%; height: 36px; margin-top: 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); font: inherit; color: var(--ink); background: #fff; }
+    input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button { height: 36px; padding: 0 14px; border-radius: var(--radius); border: 1px solid var(--line); background: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+    button.link { border: 0; background: none; padding: 0 4px; height: auto; color: var(--accent); }
+    button.danger { color: var(--bad); }
+    button:disabled { opacity: .5; cursor: default; }
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: #eef0f2; }
+    .tag.active { background: #e3f3ec; color: var(--accent); }
+    .tag.trial { background: #fff3dc; color: var(--warn); }
+    .tag.suspended, .tag.closed, .tag.expired { background: #fbe9e7; color: var(--bad); }
+    .notice { padding: 12px 14px; border-radius: var(--radius); background: #e3f3ec; border: 1px solid #b7dfcd; margin-bottom: 16px; }
+    .error { color: var(--bad); min-height: 20px; margin: 8px 0 0; }
+    .stack > * + * { margin-top: 16px; }
+    .summary { display: flex; gap: 32px; margin-bottom: 16px; }
+    .summary b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+    dialog { border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; max-width: 440px; width: 100%; }
+    dialog::backdrop { background: rgb(0 0 0 / .3); }
+    #login { max-width: 360px; margin: 10vh auto; }
+</style>
+</head>
+<body>
+<header>
+    <h1>OmniPOS stores</h1>
+    <div id="who" class="muted"></div>
+</header>
+<main id="app"></main>
+
+<dialog id="payment-dialog">
+    <form method="dialog" id="payment-form" class="stack">
+        <h2 id="payment-title">Record payment</h2>
+        <div class="grid" style="grid-template-columns: 1fr 1fr">
+            <label>Months paid<input type="number" name="months" min="1" max="36" value="1" required></label>
+            <label>Amount received<input type="number" name="amount" min="0" step="0.01" required></label>
+        </div>
+        <label>Reference (M-Pesa code, bank ref)<input name="reference" maxlength="60"></label>
+        <p class="error" id="payment-error"></p>
+        <div class="row" style="justify-content: flex-end">
+            <button type="button" value="cancel" onclick="this.closest('dialog').close()">Cancel</button>
+            <button class="primary" value="save">Record</button>
+        </div>
+    </form>
+</dialog>
+
+<script>
+"use strict";
+const API = (window.OMNIPOS_API_BASE || "http://localhost:3000").replace(/\/$/, "");
+const TOKEN_KEY = "omnipos_operator_token";
+const app = document.getElementById("app");
+let data = null;
+let notice = "";
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const money = n => (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const date = s => s ? new Date(s).toLocaleDateString() : "—";
+
+async function api(path, options = {}) {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    try {
+        const res = await fetch(API + path, { ...options, headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+        const body = await res.json().catch(() => ({}));
+        if (res.status === 401 && path !== "/api/v1/platform/login") { sessionStorage.removeItem(TOKEN_KEY); showLogin("Your session ended. Sign in again."); }
+        return { ok: res.ok && body.success !== false, status: res.status, data: body };
+    } catch {
+        return { ok: false, status: 0, data: { error: "The server can't be reached." } };
+    }
+}
+
+function showLogin(message = "") {
+    document.getElementById("who").textContent = "";
+    app.innerHTML = `
+        <form id="login" class="card stack">
+            <h2>Operator sign-in</h2>
+            <p class="muted">For the people who host OmniPOS. Store staff sign in on the register with their PIN.</p>
+            <label>Email<input type="email" name="email" autocomplete="username" required></label>
+            <label>Password<input type="password" name="password" autocomplete="current-password" required minlength="12"></label>
+            <p class="error">${esc(message)}</p>
+            <button class="primary" style="width: 100%">Sign in</button>
+        </form>`;
+    const form = document.getElementById("login");
+    form.addEventListener("submit", async e => {
+        e.preventDefault();
+        const res = await api("/api/v1/platform/login", { method: "POST", body: JSON.stringify({ email: form.email.value, password: form.password.value }) });
+        if (!res.ok) { form.querySelector(".error").textContent = res.data.error || "Sign-in failed."; return; }
+        sessionStorage.setItem(TOKEN_KEY, res.data.token);
+        sessionStorage.setItem("omnipos_operator_name", res.data.operator.name);
+        load();
+    });
+    form.email.focus();
+}
+
+async function load() {
+    const res = await api("/api/v1/platform/stores");
+    if (!res.ok) { if (res.status !== 401) app.innerHTML = `<p class="error">${esc(res.data.error)}</p>`; return; }
+    data = res.data;
+    const who = document.getElementById("who");
+    who.innerHTML = `${esc(sessionStorage.getItem("omnipos_operator_name") || "")} · <button class="link" id="signout">Sign out</button>`;
+    document.getElementById("signout").addEventListener("click", () => { sessionStorage.removeItem(TOKEN_KEY); showLogin(); });
+    render();
+}
+
+function statusOf(s) {
+    if (!s.billing.ok) return s.billing.reason;
+    return s.status;
+}
+
+function dueText(s) {
+    if (!s.billing.ok) return s.billing.reason === "expired" ? `Expired · paid until ${date(s.paidUntil || s.trialEndsOn)}` : "—";
+    if (s.billing.daysLeft === null) return "No end date";
+    const d = s.billing.daysLeft;
+    const when = date(s.status === "trial" ? s.trialEndsOn : s.paidUntil);
+    if (d < 0) return `${when} · ${-d} day${d === -1 ? "" : "s"} overdue (grace ${data.graceDays} days)`;
+    return `${when} · ${d} day${d === 1 ? "" : "s"} left`;
+}
+
+function render() {
+    const stores = data.stores;
+    const live = stores.filter(s => s.billing.ok);
+    const mrr = stores.filter(s => s.status === "active").reduce((t, s) => t + (Number(s.monthlyFee) || 0), 0);
+    const soon = stores.filter(s => s.billing.ok && s.billing.daysLeft !== null && s.billing.daysLeft <= 7);
+    const plans = Object.entries(data.plans);
+    app.innerHTML = `
+        ${notice ? `<div class="notice">${notice}</div>` : ""}
+        <div class="summary">
+            <div><span class="muted">Stores trading</span><b>${live.length} / ${stores.length}</b></div>
+            <div><span class="muted">Monthly fees (active)</span><b>${money(mrr)}</b></div>
+            <div><span class="muted">Due within 7 days</span><b>${soon.length}</b></div>
+        </div>
+        <section class="card stack">
+            <h2>Stores</h2>
+            <table>
+                <thead><tr><th>Store</th><th>Code</th><th>Plan</th><th>Status</th><th>Paid until</th><th class="num">Fee</th><th class="num">Branches</th><th class="num">Staff</th><th class="num">Sales 30 days</th><th>Last activity</th><th></th></tr></thead>
+                <tbody>${stores.map(s => `<tr>
+                    <td><b>${esc(s.name)}</b><br><span class="muted">${esc((s.owner || {}).name || "")}${(s.owner || {}).phone ? ` · ${esc(s.owner.phone)}` : ""}</span></td>
+                    <td class="mono">${esc(s.code)}</td>
+                    <td><select data-plan="${esc(s.id)}" aria-label="Plan">${plans.map(([k, p]) => `<option value="${esc(k)}" ${k === s.plan ? "selected" : ""}>${esc(p.label || k)}</option>`).join("")}</select></td>
+                    <td><span class="tag ${esc(statusOf(s))}">${esc(statusOf(s))}</span></td>
+                    <td>${esc(dueText(s))}</td>
+                    <td class="num">${money(s.monthlyFee)}</td>
+                    <td class="num">${s.usage.branches}</td>
+                    <td class="num">${s.usage.staff}</td>
+                    <td class="num">${money(s.usage.sales30d)}</td>
+                    <td>${s.usage.lastActivity ? new Date(s.usage.lastActivity).toLocaleString() : "Never"}</td>
+                    <td style="white-space: nowrap">
+                        <button class="link" data-pay="${esc(s.id)}">Record payment</button>
+                        ${s.status === "suspended"
+                            ? `<button class="link" data-status="active" data-id="${esc(s.id)}">Reactivate</button>`
+                            : s.status !== "closed" ? `<button class="link danger" data-status="suspended" data-id="${esc(s.id)}">Suspend</button>` : ""}
+                    </td>
+                </tr>`).join("")}</tbody>
+            </table>
+        </section>
+        <section class="card stack" style="margin-top: 16px">
+            <h2>Add a store</h2>
+            <form id="create">
+                <div class="grid">
+                    <label>Store name<input name="name" required maxlength="120"></label>
+                    <label>Store code (optional)<input name="code" maxlength="12" class="mono" placeholder="Made from the name"></label>
+                    <label>Owner name<input name="ownerName" required maxlength="120"></label>
+                    <label>Owner email<input name="ownerEmail" type="email" maxlength="160"></label>
+                    <label>Owner phone<input name="ownerPhone" maxlength="30"></label>
+                    <label>Plan<select name="plan">${plans.map(([k, p]) => `<option value="${esc(k)}">${esc(p.label || k)} · ${p.branches} branch${p.branches === 1 ? "" : "es"}</option>`).join("")}</select></label>
+                    <label>Monthly fee<input name="monthlyFee" type="number" min="0" step="0.01" value="0"></label>
+                    <label>Currency<input name="currency" maxlength="3" value="KES" class="mono"></label>
+                    <label>Tax rate %<input name="taxRate" type="number" min="0" max="50" step="0.01" value="16"></label>
+                    <label>Start as<select name="trial"><option value="1">Free trial (14 days)</option><option value="0">Paid (record payment next)</option></select></label>
+                </div>
+                <p class="error" id="create-error"></p>
+                <button class="primary">Create store</button>
+            </form>
+        </section>`;
+
+    app.querySelectorAll("[data-plan]").forEach(sel => sel.addEventListener("change", () => update(sel.dataset.plan, { plan: sel.value })));
+    app.querySelectorAll("[data-status]").forEach(btn => btn.addEventListener("click", () => {
+        const s = stores.find(x => x.id === btn.dataset.id);
+        if (btn.dataset.status === "suspended" && !confirm(`Suspend ${s.name}? Their registers stop taking sales until you reactivate the store.`)) return;
+        update(s.id, { status: btn.dataset.status });
+    }));
+    app.querySelectorAll("[data-pay]").forEach(btn => btn.addEventListener("click", () => openPayment(stores.find(x => x.id === btn.dataset.pay))));
+    const form = document.getElementById("create");
+    form.addEventListener("submit", async e => {
+        e.preventDefault();
+        const f = Object.fromEntries(new FormData(form));
+        const body = { ...f, code: f.code.trim().toUpperCase() || undefined, monthlyFee: Number(f.monthlyFee), taxRate: Number(f.taxRate), trial: f.trial === "1" };
+        const res = await api("/api/v1/platform/stores", { method: "POST", body: JSON.stringify(body) });
+        if (!res.ok) { document.getElementById("create-error").textContent = res.data.error || "Could not create the store."; return; }
+        notice = `<b>${esc(res.data.store.name)}</b> is ready. Give the owner these details; the PIN is shown only once:<br>
+            Store code <span class="mono"><b>${esc(res.data.store.code)}</b></span> · Admin PIN <span class="mono"><b>${esc(res.data.adminPin)}</b></span><br>
+            <span class="muted">They enter the store code on the register's lock screen, sign in with the PIN, and must choose a new PIN straight away.</span>`;
+        load();
+    });
+}
+
+async function update(id, body) {
+    const res = await api(`/api/v1/platform/stores/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) });
+    if (!res.ok) alert(res.data.error || "Could not update the store.");
+    notice = "";
+    load();
+}
+
+function openPayment(store) {
+    const dialog = document.getElementById("payment-dialog");
+    const form = document.getElementById("payment-form");
+    document.getElementById("payment-title").textContent = `Payment from ${store.name}`;
+    document.getElementById("payment-error").textContent = "";
+    form.reset();
+    form.amount.value = store.monthlyFee || "";
+    form.onsubmit = async e => {
+        e.preventDefault();
+        const res = await api(`/api/v1/platform/stores/${encodeURIComponent(store.id)}/payments`, { method: "POST",
+            body: JSON.stringify({ months: Number(form.months.value), amount: Number(form.amount.value), reference: form.reference.value.trim() }) });
+        if (!res.ok) { document.getElementById("payment-error").textContent = res.data.error || "Could not record it."; return; }
+        dialog.close();
+        notice = `Payment recorded. ${esc(store.name)} is paid until ${esc(date(res.data.store.paidUntil))}.`;
+        load();
+    };
+    dialog.showModal();
+}
+
+if (sessionStorage.getItem(TOKEN_KEY)) load(); else showLogin();
+</script>
+</body>
+</html>

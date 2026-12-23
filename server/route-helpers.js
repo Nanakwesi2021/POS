@@ -29,6 +29,7 @@ function approver(ctx, role) {
     if (!token) throw new HttpError(403, `${role} approval required`, { code: 'APPROVAL_REQUIRED', role });
     const approval = requireAuth(ctx.req, ctx.res, role, { token });
     if (!approval) return null; // response already written
+    if (approval.store.id !== ctx.auth.store.id) throw new HttpError(403, 'Approval must come from this store');
     return approval.user;
 }
 

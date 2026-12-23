@@ -211,6 +211,12 @@
             0% { opacity: 0; transform: scale(0.96) translateY(8px); }
             100% { opacity: 1; transform: scale(1) translateY(0); }
         }
+        /* Products without a picture: no broken-image icon. */
+        img[src=""] { visibility: hidden; }
+        #tab-inventory img[src=""], #tab-sales aside img[src=""] { display: none; }
+        #tab-inventory th, #tab-inventory td { padding-left: 0.65rem; padding-right: 0.65rem; }
+        #tab-inventory th:first-child, #tab-inventory td:first-child { padding-left: 1.25rem; }
+        #tab-inventory td.font-mono { font-size: 0.8rem; }
     </style>
 </head>
 <body class="bg-background text-on-background min-h-screen overflow-hidden flex flex-col antialiased selection:bg-primary/20 selection:text-primary">
@@ -506,12 +512,12 @@
 
             <!-- VIEW 2: INVENTORY MANAGEMENT -->
             <div id="tab-inventory" class="w-full h-full flex flex-col p-6 overflow-y-auto no-scrollbar hidden">
-                <div class="flex justify-between items-center mb-6">
+                <div class="flex flex-wrap gap-4 justify-between items-center mb-6">
                     <div>
                         <h2 class="font-headline-lg text-headline-lg text-on-surface">Inventory Management</h2>
                         <p class="font-body-md text-body-md text-on-surface-variant">Track item stocks, pricing, and edit active catalogs.</p>
                     </div>
-                    <div class="flex gap-3">
+                    <div class="flex flex-wrap gap-3 whitespace-nowrap">
                         <button id="clear-inventory-btn" class="px-6 py-2.5 bg-error/10 border border-error/30 text-error rounded-xl font-label-xl text-label-xl hover:bg-error/20 transition-all flex items-center gap-2">
                             <span class="material-symbols-outlined">delete_sweep</span>
                             Clear Inventory
@@ -1336,7 +1342,7 @@
                 <div class="mb-4">
                     <label class="font-label-md text-label-md text-on-surface-variant block mb-2">Manual Amount Entry</label>
                     <div class="bg-surface-container-lowest border-2 border-primary p-4 rounded-lg flex items-center justify-between">
-                        <span class="font-display-lg text-display-lg text-primary">$</span>
+                        <span id="payment-currency" class="font-display-lg text-display-lg text-primary">$</span>
                         <input id="payment-amount-input" class="bg-transparent border-none focus:ring-0 text-right font-display-lg text-display-lg text-on-surface w-full outline-none font-bold" readonly type="text" value="0.00"/>
                     </div>
                 </div>
@@ -1538,7 +1544,7 @@
                         <span id="receipt-subtotal">$0.00</span>
                     </div>
                     <div class="flex justify-between text-on-surface-variant">
-                        <span>TAX (8.5%)</span>
+                        <span id="receipt-tax-label">TAX</span>
                         <span id="receipt-tax">$0.00</span>
                     </div>
                     <div class="flex justify-between font-semibold text-on-surface text-base pt-1">
@@ -1585,15 +1591,10 @@
         <div class="flex flex-col items-center justify-center text-inverse-on-surface">
             <span class="material-symbols-outlined text-[48px] text-primary mb-2">lock</span>
             <h2 class="font-headline-md text-headline-md font-bold mb-1">Terminal Locked</h2>
-            <p class="text-xs opacity-75 mb-6">Enter Station PIN to authorize access.</p>
+            <p class="text-xs opacity-75 mb-6">Enter your PIN (4 to 8 digits), then OK.</p>
             
             <!-- Pin Dots -->
-            <div class="flex gap-4 mb-6 justify-center">
-                <div class="w-4 h-4 rounded-full border-2 border-primary" id="pin-dot-1"></div>
-                <div class="w-4 h-4 rounded-full border-2 border-primary" id="pin-dot-2"></div>
-                <div class="w-4 h-4 rounded-full border-2 border-primary" id="pin-dot-3"></div>
-                <div class="w-4 h-4 rounded-full border-2 border-primary" id="pin-dot-4"></div>
-            </div>
+            <div class="flex gap-3 mb-6 justify-center h-4" id="pin-dots" aria-live="polite"></div>
 
             <!-- PIN keypad -->
             <div class="grid grid-cols-3 gap-3 w-full max-w-[280px]">
@@ -1610,7 +1611,7 @@
                     <span class="material-symbols-outlined text-sm">backspace</span>
                 </button>
                 <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="0">0</button>
-                <div class="w-16 h-16"></div> <!-- empty -->
+                <button id="pin-ok" class="w-16 h-16 bg-primary text-on-primary hover:opacity-90 rounded-full font-bold text-sm transition-all disabled:opacity-40" disabled aria-label="Unlock">OK</button>
             </div>
             
             <p id="pin-error-msg" class="text-error mt-4 text-xs font-bold invisible">Invalid PIN. Try again.</p>
@@ -2928,6 +2929,19 @@
             }
         }
 
+        /** Quick cash buttons: the next amounts a customer is likely to hand over, in the store's currency. */
+        function setQuickCash(total) {
+            const steps = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000];
+            const amounts = [...new Set(steps.map(n => Math.ceil(total / n) * n))].filter(a => a > total).sort((a, b) => a - b).slice(0, 4);
+            document.querySelectorAll(".quick-pay-btn").forEach((btn, i) => {
+                btn.classList.toggle("hidden", amounts[i] === undefined);
+                btn.dataset.amount = amounts[i] ?? 0;
+                btn.textContent = (amounts[i] ?? 0).toLocaleString();
+            });
+            const symbol = document.getElementById("payment-currency");
+            if (symbol) symbol.textContent = fmt(0).replace(/[\d.,\s]/g, "");
+        }
+
         // Centralized Single-Source-of-Truth Totals Engine
         function getOrderTotals() {
             const subtotal = state.cart.reduce((acc, item) => acc + (item.product.price * item.quantity), 0);
@@ -2975,7 +2989,7 @@
                 if (text) el.textContent = text;
             });
             // Update cart summary labels
-            const taxRatePct = (state.settings.taxRate || 8.5).toFixed(1);
+            const taxRatePct = state.settings.taxRate ?? 8.5;
             const taxLabelEl = document.querySelector("[data-t='taxLabel']");
             if (taxLabelEl) taxLabelEl.textContent = `${t('taxLabel')} (${taxRatePct}%)`;
         }
@@ -3314,18 +3328,18 @@
 
             state.cart.forEach(item => {
                 const row = document.createElement("div");
-                row.className = "bg-white border border-slate-200/90 p-3 rounded-2xl flex items-center justify-between shadow-card hover:shadow-card-hover transition-all duration-200";
+                row.className = "bg-white border border-slate-200/90 p-3 rounded-2xl flex flex-wrap items-center justify-between gap-y-2 shadow-card hover:shadow-card-hover transition-all duration-200";
                 row.innerHTML = `
-                    <div class="flex items-center gap-3 min-w-0 flex-1 pr-2">
-                        <img src="${item.product.image}" class="w-10 h-10 rounded-xl object-cover border border-slate-100 shrink-0" alt="${escapeHTML(item.product.name)}"/>
+                    <div class="flex items-center gap-3 basis-full min-w-0">
+                        <img src="${escapeHTML(item.product.image)}" class="w-10 h-10 rounded-xl object-cover border border-slate-100 shrink-0" alt="${escapeHTML(item.product.name)}"/>
                         <div class="min-w-0 flex-1">
-                            <p class="font-headline text-xs text-slate-900 font-bold truncate" title="${escapeHTML(item.product.name)}">${escapeHTML(item.product.name)}</p>
-                            <div class="flex items-center gap-2 mt-0.5">
-                                <span class="font-mono text-emerald-700 text-xs font-semibold">${fmt(item.product.price * item.quantity)}</span>
-                                <span class="text-[10px] text-slate-400 font-mono">(${fmt(item.product.price)} ea)</span>
-                            </div>
+                            <p class="font-headline text-xs text-slate-900 font-bold break-words">${escapeHTML(item.product.name)}</p>
                         </div>
                     </div>
+                            <div class="min-w-0 flex-1 pr-2">
+                                <span class="block font-mono text-emerald-700 text-xs font-semibold">${fmt(item.product.price * item.quantity)}</span>
+                                <span class="block text-[10px] text-slate-500 font-mono">${fmt(item.product.price)} each</span>
+                            </div>
                     <div class="flex items-center bg-slate-100/80 border border-slate-200/60 rounded-xl p-1 shrink-0">
                         <button class="cart-minus-btn w-7 h-7 flex items-center justify-center hover:bg-white text-slate-700 hover:text-rose-600 rounded-lg transition-all cursor-pointer" data-id="${escapeHTML(item.product.id)}" title="Decrease quantity">
                             <span class="material-symbols-outlined text-[16px]">remove</span>
@@ -3486,11 +3500,11 @@
                 
                 const isOut = p.stock <= 0;
                 const isLow = p.stock < 15 && p.stock > 0;
-                let statusBadge = `<span class="px-2 py-1 rounded bg-green-100 text-green-700 text-xs font-bold">IN STOCK</span>`;
+                let statusBadge = `<span class="whitespace-nowrap px-2 py-1 rounded bg-green-100 text-green-700 text-xs font-bold">IN STOCK</span>`;
                 if (isOut) {
-                    statusBadge = `<span class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs font-bold">OUT OF STOCK</span>`;
+                    statusBadge = `<span class="whitespace-nowrap px-2 py-1 rounded bg-red-100 text-red-700 text-xs font-bold">OUT OF STOCK</span>`;
                 } else if (isLow) {
-                    statusBadge = `<span class="px-2 py-1 rounded bg-amber-100 text-amber-700 text-xs font-bold">LOW STOCK</span>`;
+                    statusBadge = `<span class="whitespace-nowrap px-2 py-1 rounded bg-amber-100 text-amber-700 text-xs font-bold">LOW STOCK</span>`;
                 }
 
                 if (isBulkEditing) {
@@ -3769,6 +3783,7 @@
             
             elements.payTxId.innerText = `Transaction ID: #TX-${state.currentTxId}`;
             elements.payTotalVal.innerText = fmt(totals.total);
+            setQuickCash(totals.total);
             elements.paymentAmountInput.value = "0.00";
             
             // Clear payment methods active states
@@ -4037,6 +4052,10 @@
 
             elements.receiptSubtotal.innerText = fmt(tx.subtotal);
             elements.receiptTax.innerText = fmt(tx.tax);
+            // Name the rate only if it is the one this sale was charged; a reprint may predate a rate change.
+            const rate = Number(state.settings.taxRate);
+            const taxable = tx.subtotal - (Number(tx.discount) || 0);
+            document.getElementById("receipt-tax-label").textContent = Math.abs(taxable * rate / 100 - tx.tax) < 0.02 ? `TAX (${rate}%)` : "TAX";
             elements.receiptTotal.innerText = fmt(tx.total);
 
             elements.receiptPaymentsContainer.innerHTML = tx.paymentDetails.map(p => `
@@ -4213,37 +4232,41 @@
             if (!elements.lockDialog.open) elements.lockDialog.showModal();
         }
 
+        const PIN_MAX = 8;
         function updatePinDots() {
-            for (let i = 1; i <= 4; i++) {
-                const dot = document.getElementById("pin-dot-" + i);
-                if (i <= enteredPin.length) {
-                    dot.className = "w-4 h-4 rounded-full bg-primary border-2 border-primary";
-                } else {
-                    dot.className = "w-4 h-4 rounded-full border-2 border-primary";
-                }
-            }
+            const dots = document.getElementById("pin-dots");
+            const count = Math.max(4, enteredPin.length);
+            dots.innerHTML = Array.from({ length: count }, (_, i) =>
+                `<div class="w-4 h-4 rounded-full border-2 border-primary ${i < enteredPin.length ? "bg-primary" : ""}"></div>`).join("");
+            dots.setAttribute("aria-label", `${enteredPin.length} digits entered`);
+            document.getElementById("pin-ok").disabled = enteredPin.length < 4;
         }
 
         function enterPinDigit(digit) {
-            if (enteredPin.length >= 4) return;
+            if (enteredPin.length >= PIN_MAX) return;
             enteredPin += digit;
             updatePinDots();
             elements.pinErrorMsg.classList.add("invisible");
+        }
 
-            if (enteredPin.length === 4) {
-                const pin = enteredPin;
-                commerceUnlock(pin).then(ok => {
-                    if (ok) {
-                        addLogEntry("Terminal unlocked.");
-                        elements.lockDialog.close();
-                    } else {
-                        enteredPin = "";
-                        updatePinDots();
-                        elements.pinErrorMsg.classList.remove("invisible");
-                        addLogEntry("WARN: Wrong PIN on the lock screen.");
-                    }
-                });
-            }
+        // PINs are 4 to 8 digits, so the PIN is sent on OK (or Enter), not after a fixed length.
+        let pinSubmitting = false;
+        function submitPin() {
+            if (enteredPin.length < 4 || pinSubmitting) return;
+            const pin = enteredPin;
+            pinSubmitting = true;
+            commerceUnlock(pin).then(ok => {
+                pinSubmitting = false;
+                enteredPin = "";
+                updatePinDots();
+                if (ok) {
+                    addLogEntry("Terminal unlocked.");
+                    elements.lockDialog.close();
+                } else {
+                    elements.pinErrorMsg.classList.remove("invisible");
+                    addLogEntry("WARN: Wrong PIN on the lock screen.");
+                }
+            });
         }
 
         // EVENT ATTACHMENTS & INITIALIZATION
@@ -4391,7 +4414,7 @@
                 });
             });
             elements.quickPayExact.addEventListener("click", () => {
-                const total = parseFloat(elements.payTotalVal.innerText.replace("$", ""));
+                const total = Math.round(getOrderTotals().total * 100) / 100;
                 elements.paymentAmountInput.value = total.toFixed(2);
                 state.paymentEntry = total.toFixed(2);
             });
@@ -4404,7 +4427,7 @@
             // Complete sale action
             elements.completeSaleBtn.addEventListener("click", () => {
                 const enteredVal = parseFloat(state.paymentEntry);
-                const total = parseFloat(elements.payTotalVal.innerText.replace("$", ""));
+                const total = Math.round(getOrderTotals().total * 100) / 100;
                 
                 if (enteredVal < total - 0.01) {
                     showToast("Entered amount is less than total price.", "error");
@@ -4596,9 +4619,18 @@
                 btn.addEventListener("click", () => enterPinDigit(btn.dataset.val));
             });
             elements.pinClear.addEventListener("click", () => {
-                enteredPin = "";
+                enteredPin = enteredPin.slice(0, -1);
                 updatePinDots();
             });
+            document.getElementById("pin-ok").addEventListener("click", submitPin);
+            window.addEventListener("keydown", e => {
+                // Typed PIN digits go to the lock screen while it is open, unless another field has focus.
+                if (!elements.lockDialog.open || (e.target instanceof Element && e.target.closest("input, textarea, select"))) return;
+                if (/^\d$/.test(e.key)) { e.preventDefault(); enterPinDigit(e.key); }
+                else if (e.key === "Backspace") { e.preventDefault(); enteredPin = enteredPin.slice(0, -1); updatePinDots(); }
+                else if (e.key === "Enter") { e.preventDefault(); submitPin(); }
+            });
+            updatePinDots();
 
             // Add Product Dialog triggers & events
             elements.addProductBtn.addEventListener("click", () => {
@@ -6269,5 +6301,7 @@
     </script>
     <script src="./commerce.js"></script>
     <script src="./retail.js"></script>
+    <script src="./features.js"></script>
+    <script src="./product-setup.js"></script>
 </body>
 </html>

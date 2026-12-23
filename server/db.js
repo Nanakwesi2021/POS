@@ -5,7 +5,8 @@ const { hashSecret, verifySecret, hasRole, DATA_DIR } = require('./security');
 const { HttpError } = require('./errors');
 const { SEED_PRODUCTS, SEED_USERS, SEED_PROMOTIONS, SEED_STORE } = require('./seed');
 
-const DB_FILE = process.env.OMNIPOS_DB_FILE || path.join(DATA_DIR, 'pos_database.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const BACKUPS_KEPT = 14;
 const SCHEMA_VERSION = 3;
 const MAX_ITEMS_PER_ORDER = 500;
 const MAX_QTY_PER_LINE = 10000;
@@ -41,12 +42,20 @@ function hashAuditEntry(entry) {
 }
 
 class PosDatabase {
-    constructor() {
+    /**
+     * file: where this store's data lives. fresh: settings for a brand-new hosted store, which
+     * starts with no demo products and one admin holding a one-time PIN.
+     */
+    constructor(file, { fresh = null } = {}) {
+        this.file = file;
+        this.fresh = fresh;
         this.data = this.seed();
         this.load();
+        this.ensureBranches();
     }
 
     seed() {
+        if (this.fresh) return this.freshSeed(this.fresh);
         const users = SEED_USERS.map(u => {
             const { pin, ...rest } = u;
             return { ...rest, pinHash: hashSecret(pin), mustChangePin: true, tokenVersion: 0, createdAt: new Date().toISOString() };
@@ -73,25 +82,39 @@ class PosDatabase {
         };
     }
 
+    freshSeed({ storeName, currency, taxRate, adminName, adminEmail, adminPin }) {
+        const base = { ...this, fresh: null };
+        const data = PosDatabase.prototype.seed.call(base);
+        data.store = { ...SEED_STORE, name: storeName, branchCode: 'MAIN', taxId: '', address: '', phone: '',
+            currency: /^[A-Z]{3}$/.test(currency || '') ? currency : SEED_STORE.currency,
+            taxRate: Number.isFinite(Number(taxRate)) && taxRate !== undefined && taxRate !== '' ? Math.min(50, Math.max(0, Number(taxRate))) : 0,
+            receiptFooter: 'Thank you for shopping with us.' };
+        data.products = [];
+        data.promotions = [];
+        data.users = [{ id: 'EMP-001', name: adminName, email: adminEmail || '', role: 'Admin', status: 'Active',
+            pinHash: hashSecret(adminPin), mustChangePin: true, tokenVersion: 0, createdAt: new Date().toISOString() }];
+        return data;
+    }
+
     load() {
-        if (!fs.existsSync(DB_FILE)) {
+        if (!fs.existsSync(this.file)) {
             this.addAuditLog('SYSTEM', 'Database created', 'SYSTEM', 'INFO', false);
             this.save();
             return;
         }
         let parsed;
         try {
-            parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+            parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
         } catch (e) {
-            const backup = `${DB_FILE}.corrupt-${Date.now()}`;
-            fs.copyFileSync(DB_FILE, backup);
+            const backup = `${this.file}.corrupt-${Date.now()}`;
+            fs.copyFileSync(this.file, backup);
             throw new Error(`Database file is unreadable (${e.message}). A copy was saved to ${backup}.`);
         }
 
         if (!parsed.version || parsed.version < SCHEMA_VERSION) {
             // Older files used a different catalog and staff list. Keep them, start a fresh store.
-            const backup = DB_FILE.replace(/\.json$/, `.v${parsed.version || 1}-backup-${Date.now()}.json`);
-            fs.copyFileSync(DB_FILE, backup);
+            const backup = this.file.replace(/\.json$/, `.v${parsed.version || 1}-backup-${Date.now()}.json`);
+            fs.copyFileSync(this.file, backup);
             console.warn(`Older database format found. Saved it to ${backup} and created a new store.`);
             this.data = this.seed();
             this.addAuditLog('SYSTEM', `Upgraded database; previous file kept as ${path.basename(backup)}`, 'SYSTEM', 'WARN', false);
@@ -102,11 +125,27 @@ class PosDatabase {
     }
 
     save() {
-        const dir = path.dirname(DB_FILE);
+        this.backupDaily();
+        const dir = path.dirname(this.file);
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        const tmp = `${DB_FILE}.${process.pid}.tmp`;
+        const tmp = `${this.file}.${process.pid}.tmp`;
         fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: 'utf8', mode: 0o600 });
-        fs.renameSync(tmp, DB_FILE);
+        fs.renameSync(tmp, this.file);
+    }
+
+    /** Before the first write of each day, keeps a copy of yesterday's file (last 14 days). */
+    backupDaily() {
+        const day = today();
+        if (this.backedUpOn === day || !fs.existsSync(this.file)) return;
+        this.backedUpOn = day;
+        const dir = path.join(BACKUP_DIR, path.basename(this.file, '.json'));
+        const target = path.join(dir, `${day}.json`);
+        if (fs.existsSync(target)) return;
+        fs.mkdirSync(dir, { recursive: true });
+        fs.copyFileSync(this.file, target);
+        fs.chmodSync(target, 0o600);
+        fs.readdirSync(dir).filter(f => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().reverse().slice(BACKUPS_KEPT)
+            .forEach(f => fs.unlinkSync(path.join(dir, f)));
     }
 
     /** Runs fn; if it throws, every change it made in memory and on disk is undone. */
@@ -167,7 +206,9 @@ class PosDatabase {
     // =====================================================================
 
     getProducts({ includeInactive = false } = {}) {
-        return includeInactive ? this.data.products : this.data.products.filter(p => p.active !== false);
+        const list = includeInactive ? this.data.products : this.data.products.filter(p => p.active !== false);
+        list.forEach(p => { if (p.bundle) this.refreshBundleStock(p); });
+        return list;
     }
 
     getProductBySku(sku) {
@@ -179,7 +220,7 @@ class PosDatabase {
         return this.data.products.find(p => p.id === Number(id));
     }
 
-    createProduct(input, actor) {
+    createProduct(input, actor, { deferSave = false } = {}) {
         const sku = cleanText(input.sku, 40).toUpperCase();
         const name = cleanText(input.name, 120);
         if (!/^[A-Z0-9-]{2,40}$/.test(sku)) throw new HttpError(400, 'SKU must be 2-40 letters, digits or dashes');
@@ -195,15 +236,22 @@ class PosDatabase {
             category: cleanText(input.category, 60) || 'General',
             price: dollars(cents(input.price)),
             cost: isMoney(input.cost) ? dollars(cents(input.cost)) : 0,
-            stock,
+            stock: 0,
+            stockByBranch: Object.fromEntries(this.listBranches({ includeInactive: true }).map(b => [b.id, 0])),
             reorderLevel: Number.isInteger(input.reorderLevel) && input.reorderLevel >= 0 ? input.reorderLevel : 5,
             image: /^https:\/\//.test(input.image || '') ? String(input.image).slice(0, 2000) : '',
             active: true
         };
+        this.applyPricingFields(product, input);
+        if (product.bundle && stock > 0) throw new HttpError(400, 'Bundles have no stock of their own');
         this.data.products.push(product);
-        if (stock > 0) this.recordStockMovement(product, stock, 'received', 'Opening stock', actor);
+        if (stock > 0) {
+            const branchId = this.branchFor(input.branchId, { strict: true });
+            const balance = this.changeStock(product, branchId, stock);
+            this.recordStockMovement(product, stock, 'received', 'Opening stock', actor, null, branchId, balance);
+        }
         this.addAuditLog('INVENTORY', `Product created: ${product.name} (${sku})`, actor, 'INFO', false);
-        this.save();
+        if (!deferSave) this.save();
         return product;
     }
 
@@ -217,6 +265,8 @@ class PosDatabase {
         if (updates.price !== undefined) {
             if (!isMoney(updates.price)) throw new HttpError(400, 'Price must be a non-negative number');
             changes.push(`price ${product.price} -> ${dollars(cents(updates.price))}`);
+            // Variants still at the parent's price follow it; ones priced separately keep their own.
+            if (product.hasVariants) this.variantsOf(product.sku).forEach(v => { if (v.price === product.price) v.price = dollars(cents(updates.price)); });
             product.price = dollars(cents(updates.price));
         }
         if (updates.cost !== undefined) {
@@ -235,21 +285,25 @@ class PosDatabase {
             product.supplierId = updates.supplierId || null;
             changes.push('supplier');
         }
+        this.applyPricingFields(product, updates, changes);
         // Stock is never set directly here: use adjustStock so every change has a reason.
         this.addAuditLog('INVENTORY', `Product ${product.sku} updated: ${changes.join(', ') || 'no changes'}`, actor, 'INFO', false);
         this.save();
         return product;
     }
 
-    adjustStock(sku, delta, reason, note, actor) {
+    adjustStock(sku, delta, reason, note, actor, branch = null) {
         const product = this.getProductBySku(sku);
         if (!product) throw new HttpError(404, 'Product not found');
+        if (product.bundle) throw new HttpError(409, 'Bundles have no stock of their own. Adjust the parts instead.');
+        if (product.hasVariants) throw new HttpError(409, 'Adjust the stock of a specific size or colour');
         if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 1e6) throw new HttpError(400, 'Adjustment must be a non-zero whole number');
         if (!STOCK_REASONS.includes(reason)) throw new HttpError(400, `Reason must be one of: ${STOCK_REASONS.join(', ')}`);
-        if (product.stock + delta < 0) throw new HttpError(409, `Only ${product.stock} in stock`);
-        product.stock += delta;
-        this.trimBatches(product);
-        const movement = this.recordStockMovement(product, delta, reason, cleanText(note, 200), actor);
+        const branchId = this.branchFor(branch, { strict: Boolean(branch) });
+        const have = this.branchStock(product, branchId);
+        if (have + delta < 0) throw new HttpError(409, `Only ${have} in stock`);
+        const balance = this.changeStock(product, branchId, delta);
+        const movement = this.recordStockMovement(product, delta, reason, cleanText(note, 200), actor, null, branchId, balance);
         const threshold = this.alertSettings().adjustmentUnits;
         if (reason === 'theft' || reason === 'damaged' || Math.abs(delta) >= threshold) {
             this.raiseAlert('stock_adjustment', `${product.name} (${product.sku}) adjusted by ${delta > 0 ? '+' : ''}${delta}: ${reason}${note ? ` (${cleanText(note, 80)})` : ''}`, actor, product.sku);
@@ -259,13 +313,14 @@ class PosDatabase {
         return { product, movement };
     }
 
-    recordStockMovement(product, delta, reason, note, actor, reference = null) {
+    recordStockMovement(product, delta, reason, note, actor, reference = null, branchId = 'MAIN', balance = null) {
         const movement = {
             id: uid('STK'),
             at: new Date().toISOString(),
             sku: product.sku,
+            branchId,
             delta,
-            balance: product.stock,
+            balance: balance ?? this.branchStock(product, branchId),
             reason,
             note: note || '',
             reference,
@@ -276,13 +331,32 @@ class PosDatabase {
         return movement;
     }
 
+    /** Puts sold goods back at the sale's branch. Bundles return as the parts they were sold with. */
+    restock(item, qty, order, reason, note, actor) {
+        const branchId = order.branchId || 'MAIN';
+        const parts = item.bundle ? item.bundle.map(p => ({ sku: p.sku, qty: p.qty * qty })) : [{ sku: item.sku, qty }];
+        parts.forEach(part => {
+            const product = this.getProductBySku(part.sku);
+            if (!product || product.bundle) return;
+            const balance = this.changeStock(product, branchId, part.qty);
+            this.recordStockMovement(product, part.qty, reason, note, actor, order.receiptNo, branchId, balance);
+        });
+    }
+
     getStockMovements(sku) {
         const list = this.data.stockMovements;
         return sku ? list.filter(m => m.sku === String(sku).toUpperCase()).slice(0, 500) : list.slice(0, 500);
     }
 
-    lowStock() {
-        return this.getProducts().filter(p => p.stock <= p.reorderLevel);
+    /** Products at or below their reorder level, per branch. */
+    lowStock(branchId = null) {
+        const branches = branchId ? [this.branchFor(branchId)] : this.listBranches().map(b => b.id);
+        const list = [];
+        this.getProducts().filter(p => !p.bundle && !p.hasVariants).forEach(p => branches.forEach(b => {
+            const stock = this.branchStock(p, b);
+            if (stock <= p.reorderLevel) list.push({ ...p, stock, branchId: b });
+        }));
+        return list;
     }
 
     // =====================================================================
@@ -334,7 +408,7 @@ class PosDatabase {
      * Prices a cart from the catalog. `lines` are [{ sku, qty }]. This is the single
      * source of truth for what a sale should cost.
      */
-    quote(lines, promoCode) {
+    quote(lines, promoCode, { customer = null } = {}) {
         if (!Array.isArray(lines) || lines.length === 0) throw new HttpError(400, 'Order items cannot be empty');
         if (lines.length > MAX_ITEMS_PER_ORDER) throw new HttpError(400, `An order may contain at most ${MAX_ITEMS_PER_ORDER} lines`);
         const priced = lines.map(line => {
@@ -343,8 +417,11 @@ class PosDatabase {
             if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY_PER_LINE) throw new HttpError(400, 'Item quantity must be a positive whole number');
             const product = line.sku ? this.getProductBySku(line.sku) : null;
             if (!product || product.active === false) throw new HttpError(422, `Unknown product ${cleanText(line.sku || line.name, 40)}`);
-            const unit = cents(product.price);
-            return { sku: product.sku, name: product.name, price: dollars(unit), qty, lineTotal: dollars(unit * qty), _unit: unit, _cost: cents(product.cost || 0) };
+            if (product.hasVariants) throw new HttpError(422, `Choose a size or colour of ${product.name}`);
+            if (product.bundle) this.refreshBundleStock(product);
+            const { unit, rule } = this.unitPrice(product, qty, customer);
+            return { sku: product.sku, name: product.name, price: dollars(unit), qty, lineTotal: dollars(unit * qty), ...(rule ? { priceRule: rule } : {}),
+                ...(product.bundle ? { bundle: product.bundle } : {}), _unit: unit, _cost: cents(product.cost || 0) };
         });
         const subtotal = priced.reduce((sum, l) => sum + l._unit * l.qty, 0);
         let discount = 0;
@@ -378,7 +455,7 @@ class PosDatabase {
      * open shift. Offline sales (replayed later) are kept even if prices changed since,
      * but the difference is flagged for review.
      */
-    createOrder(orderData, actor, { offline = false, exchangeCredit = 0, exchangeRef = null } = {}) {
+    createOrder(orderData, actor, { offline = false, exchangeCredit = 0, exchangeRef = null, online = null } = {}) {
         if (!orderData || typeof orderData !== 'object') throw new HttpError(400, 'Order must be an object');
 
         const providedId = orderData.txId ?? orderData.txNumber;
@@ -388,11 +465,13 @@ class PosDatabase {
         const existing = this.data.orders.find(o => o.txId === txId);
         if (existing) return { order: existing, alreadyProcessed: true };
 
-        const registerId = cleanText(orderData.registerId, 40) || 'REG-01';
-        const shift = this.getOpenShift(registerId);
-        if (!offline && !shift) throw new HttpError(409, 'Open a shift on this register before taking sales', { code: 'NO_OPEN_SHIFT' });
+        const registerId = online ? 'ONLINE' : (cleanText(orderData.registerId, 40) || 'REG-01');
+        const shift = online ? null : this.getOpenShift(registerId);
+        if (!offline && !online && !shift) throw new HttpError(409, 'Open a shift on this register before taking sales', { code: 'NO_OPEN_SHIFT' });
 
-        const quote = this.quote(orderData.items, orderData.discountCode || null);
+        const customer = orderData.customerId ? this.getCustomer(orderData.customerId) : null;
+        if (orderData.customerId && !customer) throw new HttpError(404, 'Customer not found');
+        const quote = this.quote(orderData.items, orderData.discountCode || null, { customer });
 
         // What the register charged. Must add up, whatever the catalog says.
         const charged = {};
@@ -409,33 +488,35 @@ class PosDatabase {
             throw new HttpError(409, 'Prices changed. Refresh the catalog and try again.', { code: 'PRICE_MISMATCH', expected: this.publicQuote(quote) });
         }
 
-        const customer = orderData.customerId ? this.getCustomer(orderData.customerId) : null;
-        if (orderData.customerId && !customer) throw new HttpError(404, 'Customer not found');
-        const layaway = orderData.layaway === true;
+        const layaway = orderData.layaway === true || Boolean(online);
         if (layaway && !customer) throw new HttpError(400, 'A deposit sale needs a customer');
         if (layaway && offline) throw new HttpError(409, 'Deposit sales need a connection');
 
-        const payments = this.validatePayments(orderData.paymentDetails, charged.total, { allowPartial: layaway, exchangeCredit });
-        if (layaway) {
+        const payments = online
+            // Paid on the website: the money is with the online store's payment provider, not in a drawer.
+            ? { list: online.paid ? [{ method: 'Online', amount: dollars(charged.total), reference: cleanText(online.paymentReference, 64) || null }] : [], change: 0, paid: online.paid ? charged.total : 0 }
+            : this.validatePayments(orderData.paymentDetails, charged.total, { allowPartial: layaway, exchangeCredit });
+        if (layaway && !online) {
             const minDeposit = Math.round(charged.total * (this.data.store.layawayMinDepositPercent ?? 20) / 100);
             if (payments.paid < minDeposit) throw new HttpError(422, `A deposit of at least ${dollars(minDeposit).toFixed(2)} is needed`);
         }
         this.checkTenders(payments.list, customer);
+        this.checkIntents(payments.list, { offline });
 
-        // Deduct stock by SKU (deposit sales reserve it straight away).
-        quote.lines.forEach(line => {
-            const product = this.getProductBySku(line.sku);
-            const before = product.stock;
-            product.stock = Math.max(0, product.stock - line.qty);
-            this.trimBatches(product);
-            this.recordStockMovement(product, product.stock - before, 'sale', '', actor, txId);
-            if (before < line.qty) {
-                this.addAuditLog('INVENTORY', `Oversold ${product.sku}: sold ${line.qty}, had ${before}`, actor, 'WARN', false);
+        // Deduct stock at the shift's branch (deposit sales reserve it straight away).
+        const branchId = shift ? (shift.branchId || 'MAIN') : this.branchFor(orderData.branchId, { strict: Boolean(online) });
+        quote.lines.forEach(line => this.stockLines(line.sku, line.qty).forEach(({ product, qty }) => {
+            const before = this.branchStock(product, branchId);
+            const balance = this.changeStock(product, branchId, -qty, { clamp: true });
+            this.recordStockMovement(product, balance - before, 'sale', line.sku !== product.sku ? `Bundle ${line.sku}` : '', actor, txId, branchId, balance);
+            if (before < qty) {
+                this.addAuditLog('INVENTORY', `Oversold ${product.sku}: sold ${qty}, had ${before}`, actor, 'WARN', false);
             }
-        });
+        }));
 
         const receiptNo = this.nextNumber('receipt', 'R');
         const now = new Date().toISOString();
+        this.markIntentsUsed(payments.list, receiptNo, { offline, actor });
         this.applyTenders(payments.list, customer, receiptNo, actor, -1);
         const balanceDue = charged.total - payments.paid;
 
@@ -444,6 +525,7 @@ class PosDatabase {
             receiptNo,
             txId,
             registerId,
+            branchId,
             shiftId: shift ? shift.id : null,
             cashierId: actor,
             createdAt: now,
@@ -462,7 +544,8 @@ class PosDatabase {
             customerId: customer ? customer.id : null,
             refundedTotal: 0,
             balanceDue: dollars(Math.max(0, balanceDue)),
-            status: layaway && balanceDue > 1 ? 'layaway' : 'completed',
+            status: online ? (online.fulfilment === 'ship' ? 'to_ship' : 'awaiting_pickup') : (layaway && balanceDue > 1 ? 'layaway' : 'completed'),
+            ...(online ? { channel: 'online', externalId: online.externalId, fulfilment: online.fulfilment, shipTo: online.shipTo || null } : {}),
             exchangeOf: exchangeRef,
             pointsEarned: 0,
             flagged: Math.abs(variance) > 1,
@@ -488,7 +571,7 @@ class PosDatabase {
         return this.transaction(() => {
             const order = this.findOrder(idOrReceipt);
             if (!order) throw new HttpError(404, 'Sale not found');
-            if (order.status !== 'layaway') throw new HttpError(409, 'This sale has nothing left to pay');
+            if (!['layaway', 'awaiting_pickup', 'ready', 'to_ship'].includes(order.status) || cents(order.balanceDue) <= 0) throw new HttpError(409, 'This sale has nothing left to pay');
             const shift = this.getOpenShift(cleanText(registerId, 40) || order.registerId);
             if (!shift) throw new HttpError(409, 'Open a shift before taking payments', { code: 'NO_OPEN_SHIFT' });
             const due = cents(order.balanceDue);
@@ -496,6 +579,8 @@ class PosDatabase {
             if (!payments.paid) throw new HttpError(400, 'Enter an amount');
             const customer = order.customerId ? this.getCustomer(order.customerId) : null;
             this.checkTenders(payments.list, customer);
+            this.checkIntents(payments.list);
+            this.markIntentsUsed(payments.list, order.receiptNo, { actor });
             this.applyTenders(payments.list, customer, order.receiptNo, actor, -1);
             const now = new Date().toISOString();
             payments.list.forEach(p => order.payments.push({ ...p, at: now, shiftId: shift.id }));
@@ -503,9 +588,12 @@ class PosDatabase {
             order.balanceDue = dollars(due - payments.paid);
             if (cents(order.balanceDue) <= 1) {
                 order.balanceDue = 0;
-                order.status = 'completed';
-                order.completedAt = now;
-                this.earnPoints(order, actor);
+                // Online orders stay open until the goods are handed over.
+                if (order.status === 'layaway') {
+                    order.status = 'completed';
+                    order.completedAt = now;
+                    this.earnPoints(order, actor);
+                }
             }
             this.addAuditLog('FINANCIAL', `Payment ${dollars(payments.paid).toFixed(2)} on ${order.receiptNo}; ${order.balanceDue.toFixed(2)} left`, actor, 'INFO', false);
             this.save();
@@ -530,12 +618,7 @@ class PosDatabase {
         if (order.payments.some(p => p.shiftId && p.shiftId !== order.shiftId)) throw new HttpError(409, 'Payments were taken in another shift. Refund it instead.');
 
         return this.transaction(() => {
-            order.items.forEach(item => {
-                const product = this.getProductBySku(item.sku);
-                if (!product) return;
-                product.stock += item.qty;
-                this.recordStockMovement(product, item.qty, 'void', why, actor, order.receiptNo);
-            });
+            order.items.forEach(item => this.restock(item, item.qty, order, 'void', why, actor));
             const customer = order.customerId ? this.getCustomer(order.customerId) : null;
             this.applyTenders(order.payments, customer, order.receiptNo, actor, +1);
             if (order.pointsEarned && customer) this.ledger(customer, 'points', -order.pointsEarned, order.receiptNo, 'Sale voided', actor);
@@ -567,7 +650,7 @@ class PosDatabase {
                 lines: input.returnLines, reason: input.reason || 'Exchange', method: 'Exchange', restock: input.restock !== false, registerId
             }, actor, approvedBy, { exchange: true });
 
-            const quote = this.quote(input.items, null);
+            const quote = this.quote(input.items, null, { customer: original.customerId ? this.getCustomer(original.customerId) : null });
             const creditCents = cents(refund.amount);
             const applied = Math.min(creditCents, quote._cents.total);
             const extraPaid = (Array.isArray(input.payments) ? input.payments : []).reduce((sum, p) => sum + (isMoney(p && p.amount) ? cents(p.amount) : 0), 0);
@@ -647,6 +730,8 @@ class PosDatabase {
         if (!reason) throw new HttpError(400, 'A refund reason is required');
         if (order.status === 'voided') throw new HttpError(409, 'This sale was voided');
         if (order.status === 'layaway') throw new HttpError(409, 'Collect the balance before refunding a deposit sale');
+        if (['awaiting_pickup', 'ready', 'to_ship'].includes(order.status)) throw new HttpError(409, 'This online order hasn\'t been handed over. Cancel it instead.');
+        if (order.status === 'cancelled') throw new HttpError(409, 'This order was cancelled');
         const method = exchange ? 'Exchange' : REFUND_METHODS.find(m => m.toLowerCase() === String(input.method || 'Cash').toLowerCase());
         if (!method) throw new HttpError(400, `Refund method must be one of: ${REFUND_METHODS.join(', ')}`);
         const customer = order.customerId ? this.getCustomer(order.customerId) : null;
@@ -684,10 +769,8 @@ class PosDatabase {
 
         lines.forEach(line => {
             if (!line.restock) return;
-            const product = this.getProductBySku(line.sku);
-            if (!product) return;
-            product.stock += line.qty;
-            this.recordStockMovement(product, line.qty, 'return', reason, actor, order.receiptNo);
+            const sold = order.items.find(i => i.sku === line.sku);
+            this.restock(sold || line, line.qty, order, 'return', reason, actor);
         });
 
         const refund = {
@@ -774,14 +857,18 @@ class PosDatabase {
         return this.data.shifts.find(s => s.id === id) || null;
     }
 
-    openShift(registerId, openingFloat, actor) {
+    openShift(registerId, openingFloat, actor, branch = null) {
         const reg = cleanText(registerId, 40);
         if (!/^[A-Za-z0-9-]{1,40}$/.test(reg)) throw new HttpError(400, 'Invalid register id');
+        const branchId = this.branchFor(branch, { strict: Boolean(branch) });
+        const user = this.getRawUser(actor);
+        if (user && user.branchId && user.branchId !== branchId) throw new HttpError(403, `You work at ${user.branchId}. Ask a manager to change your branch.`);
         if (!isMoney(openingFloat)) throw new HttpError(400, 'Opening float must be a non-negative amount');
         if (this.getOpenShift(reg)) throw new HttpError(409, 'This register already has an open shift');
         const shift = {
             id: uid('SHF'),
             registerId: reg,
+            branchId,
             openedBy: actor,
             openedAt: new Date().toISOString(),
             openingFloat: dollars(cents(openingFloat)),
@@ -789,7 +876,7 @@ class PosDatabase {
             status: 'open'
         };
         this.data.shifts.unshift(shift);
-        this.addAuditLog('CASH', `Shift opened on ${reg} with float ${shift.openingFloat.toFixed(2)}`, actor, 'INFO', false);
+        this.addAuditLog('CASH', `Shift opened on ${reg} (${branchId}) with float ${shift.openingFloat.toFixed(2)}`, actor, 'INFO', false);
         this.save();
         return shift;
     }
@@ -812,7 +899,7 @@ class PosDatabase {
     }
 
     shiftTotals(shift) {
-        const live = this.data.orders.filter(o => o.status !== 'voided');
+        const live = this.data.orders.filter(o => !['voided', 'cancelled'].includes(o.status));
         const orders = live.filter(o => o.shiftId === shift.id);
         const refunds = this.data.refunds.filter(r => r.shiftId === shift.id);
         const byMethod = {};
@@ -907,10 +994,17 @@ class PosDatabase {
     // Reports
     // =====================================================================
 
-    salesSummary({ from, to }) {
-        const all = this.getOrders({ from, to, limit: 1e9 });
-        const orders = all.filter(o => o.status !== 'voided');
-        const refunds = this.getRefunds({ from, to });
+    salesSummary({ from, to, branchId = null }) {
+        const inBranch = o => !branchId || (o.branchId || 'MAIN') === branchId;
+        const all = this.getOrders({ from, to, limit: 1e9 }).filter(inBranch);
+        const orders = all.filter(o => !['voided', 'cancelled'].includes(o.status));
+        const branchOf = Object.fromEntries(this.data.orders.map(o => [o.receiptNo, o.branchId || 'MAIN']));
+        const refunds = this.getRefunds({ from, to }).filter(r => !branchId || branchOf[r.receiptNo] === branchId);
+        const byBranch = {};
+        orders.forEach(o => {
+            const b = byBranch[o.branchId || 'MAIN'] || (byBranch[o.branchId || 'MAIN'] = { branchId: o.branchId || 'MAIN', count: 0, sales: 0 });
+            b.count++; b.sales += cents(o.total);
+        });
         const sum = (list, f) => list.reduce((s, x) => s + cents(f(x)), 0);
         const gross = sum(orders, o => o.total);
         const refundTotal = sum(refunds, r => r.amount);
@@ -938,6 +1032,8 @@ class PosDatabase {
         return {
             from: from || null,
             to: to || null,
+            branchId: branchId || null,
+            byBranch: Object.values(byBranch).map(b => ({ ...b, name: (this.getBranch(b.branchId) || {}).name || b.branchId, sales: dollars(b.sales) })).sort((a, b) => b.sales - a.sales),
             salesCount: orders.length,
             grossSales: dollars(gross),
             discounts: dollars(sum(orders, o => o.discount)),
@@ -954,7 +1050,7 @@ class PosDatabase {
             byCashier: Object.values(byCashier).map(c => ({ ...c, name: names[c.cashierId] || c.cashierId, sales: dollars(c.sales) })).sort((a, b) => b.sales - a.sales),
             byHour: byHour.filter(h => h.count).map(h => ({ ...h, sales: dollars(h.sales) })),
             topProducts: Object.values(products).sort((a, b) => b.sales - a.sales).slice(0, 10).map(p => ({ ...p, sales: dollars(p.sales) })),
-            lowStock: this.lowStock().map(p => ({ sku: p.sku, name: p.name, stock: p.stock, reorderLevel: p.reorderLevel }))
+            lowStock: this.lowStock(branchId).map(p => ({ sku: p.sku, name: p.name, stock: p.stock, branchId: p.branchId, reorderLevel: p.reorderLevel }))
         };
     }
 
@@ -999,6 +1095,7 @@ class PosDatabase {
         const nextNum = Math.max(900, ...this.data.users.map(u => Number(String(u.id).replace(/\D/g, '')) || 0)) + 1;
         const user = {
             id: `EMP-${nextNum}`, name, email, role, status: 'Active',
+            branchId: input.branchId ? this.branchFor(input.branchId, { strict: true }) : null,
             pinHash: hashSecret(pin), mustChangePin: true, tokenVersion: 0, createdAt: new Date().toISOString()
         };
         this.data.users.push(user);
@@ -1017,6 +1114,11 @@ class PosDatabase {
         const changes = [];
         if (updates.name !== undefined) { user.name = cleanText(updates.name, 80) || user.name; changes.push('name'); }
         if (updates.email !== undefined) { user.email = cleanText(updates.email, 120).toLowerCase(); changes.push('email'); }
+        if (updates.branchId !== undefined) {
+            // null = can work at any branch.
+            user.branchId = updates.branchId ? this.branchFor(updates.branchId, { strict: true }) : null;
+            changes.push(`branch ${user.branchId || 'any'}`);
+        }
         if (updates.role !== undefined) {
             if (!ROLES.includes(updates.role)) throw new HttpError(400, 'Invalid role');
             if (id === actor && updates.role !== user.role) throw new HttpError(409, 'You cannot change your own role');
@@ -1129,8 +1231,9 @@ class PosDatabase {
 require('./modules/customers').install(PosDatabase.prototype);
 require('./modules/purchasing').install(PosDatabase.prototype);
 require('./modules/insights').install(PosDatabase.prototype);
+require('./modules/branches').install(PosDatabase.prototype);
+require('./modules/pricing').install(PosDatabase.prototype);
+require('./modules/payments').install(PosDatabase.prototype);
+require('./modules/online').install(PosDatabase.prototype);
 
-module.exports = new PosDatabase();
-module.exports.REFUND_METHODS = REFUND_METHODS;
-module.exports.PAYMENT_METHODS = PAYMENT_METHODS;
-module.exports.STOCK_REASONS = STOCK_REASONS;
+module.exports = { PosDatabase, REFUND_METHODS, PAYMENT_METHODS, STOCK_REASONS };

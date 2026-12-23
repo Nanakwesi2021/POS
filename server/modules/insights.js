@@ -61,7 +61,8 @@ const methods = {
         const stored = this.data.alerts.filter(a => includeAcknowledged || !a.acknowledged).slice(0, 300)
             .map(a => ({ ...a, userName: this.userName(a.userId) }));
         const live = [];
-        this.lowStock().forEach(p => live.push({ type: 'low_stock', message: `${p.name} (${p.sku}): ${p.stock} left, reorder at ${p.reorderLevel}`, reference: p.sku }));
+        const several = this.listBranches().length > 1;
+        this.lowStock().forEach(p => live.push({ type: 'low_stock', message: `${p.name} (${p.sku}): ${p.stock} left${several ? ` at ${p.branchId}` : ''}, reorder at ${p.reorderLevel}`, reference: p.sku }));
         this.expiringBatches(30).forEach(b => live.push({
             type: b.expired ? 'expired' : 'expiring',
             message: `${b.name} batch ${b.batch}: ${b.qty} ${b.expired ? 'expired' : 'expire'} on ${b.expiresOn}`,
@@ -115,7 +116,7 @@ const methods = {
                 ], this.data.orders.filter(o => inRange(o.soldAt)));
             case 'sale-lines': {
                 const rows = [];
-                this.data.orders.filter(o => inRange(o.soldAt) && o.status !== 'voided').forEach(o => o.items.forEach(i => rows.push({ o, i })));
+                this.data.orders.filter(o => inRange(o.soldAt) && !['voided', 'cancelled'].includes(o.status)).forEach(o => o.items.forEach(i => rows.push({ o, i })));
                 return toCsv([
                     ['Receipt', r => r.o.receiptNo], ['Date', r => r.o.soldAt], ['SKU', r => r.i.sku], ['Product', r => r.i.name],
                     ['Qty', r => r.i.qty], ['Unit price', r => r.i.price.toFixed(2)], ['Line total', r => r.i.lineTotal.toFixed(2)],
@@ -135,12 +136,13 @@ const methods = {
                     ['SKU', p => p.sku], ['Barcode', p => p.barcode || ''], ['Product', p => p.name], ['Category', p => p.category],
                     ['Price', p => p.price.toFixed(2)], ['Unit cost', p => (p.cost || 0).toFixed(2)], ['On hand', p => p.stock],
                     ['Stock value at cost', p => dollars(cents(p.cost || 0) * Math.max(0, p.stock)).toFixed(2)], ['Reorder level', p => p.reorderLevel],
-                    ['Batches', p => (p.batches || []).map(b => `${b.batch} x${b.qty}${b.expiresOn ? ` exp ${b.expiresOn}` : ''}`).join('; ')],
+                    ['By branch', p => Object.entries(p.stockByBranch || {}).map(([b, n]) => `${b}: ${n}`).join('; ')],
+                    ['Batches', p => (p.batches || []).map(b => `${b.branchId || 'MAIN'} ${b.batch} x${b.qty}${b.expiresOn ? ` exp ${b.expiresOn}` : ''}`).join('; ')],
                     ['Active', p => (p.active === false ? 'no' : 'yes')]
                 ], this.data.products);
             case 'stock-movements':
                 return toCsv([
-                    ['Date', m => m.at], ['SKU', m => m.sku], ['Change', m => m.delta], ['Balance', m => m.balance], ['Reason', m => m.reason],
+                    ['Date', m => m.at], ['Branch', m => m.branchId || 'MAIN'], ['SKU', m => m.sku], ['Change', m => m.delta], ['Balance', m => m.balance], ['Reason', m => m.reason],
                     ['Note', m => m.note], ['Reference', m => m.reference || ''], ['By', m => name(m.userId)]
                 ], this.data.stockMovements.filter(m => inRange(m.at)));
             case 'customers':

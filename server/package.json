@@ -8,7 +8,18 @@
     "dev": "node --watch server.js",
     "test": "node test.js"
   },
-  "keywords": ["pos", "point-of-sale", "retail", "hybrid-cloud", "realtime", "sqlite", "postgres"],
+  "keywords": [
+    "pos",
+    "point-of-sale",
+    "retail",
+    "hybrid-cloud",
+    "realtime",
+    "sqlite",
+    "postgres"
+  ],
   "author": "OmniPOS Core Engineering",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0"
+  }
 }

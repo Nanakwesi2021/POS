@@ -15,16 +15,24 @@ function bearerToken(req, parsedUrl) {
 }
 
 /**
- * Checks the bearer token against the live staff record: a deactivated user, a revoked
- * session (tokenVersion bumped) or a role change all invalidate old tokens at once.
- * Returns { sub, role, user } or writes 401/403 and returns null.
+ * Checks a staff token: it must be signed, unexpired, issued for a store that may trade, and
+ * match the live staff record in that store (a deactivated user, a revoked session or a role
+ * change all invalidate old tokens at once).
+ * Returns { sub, role, user, store, db } or writes 401/402/403 and returns null.
  */
 function requireAuth(req, res, requiredRole = null, { parsedUrl = null, allowPinChange = false, token = null } = {}) {
-    const db = require('./db');
+    const stores = require('./stores');
     const claims = verifyToken(token || bearerToken(req, parsedUrl));
-    const user = claims && db.getRawUser(claims.sub);
-    if (!claims || !user || user.status !== 'Active' || (user.tokenVersion || 0) !== (claims.ver || 0)) {
+    const store = claims && claims.scope === 'store' && claims.sid ? stores.getStore(claims.sid) : null;
+    const db = store && stores.storeDb(store);
+    const user = db && db.getRawUser(claims.sub);
+    if (!user || user.status !== 'Active' || (user.tokenVersion || 0) !== (claims.ver || 0)) {
         sendJson(res, 401, { success: false, error: 'Sign in again', code: 'AUTH_REQUIRED' });
+        return null;
+    }
+    const billing = stores.billingState(store);
+    if (!billing.ok) {
+        try { stores.assertCanTrade(store); } catch (err) { sendJson(res, err.status, { success: false, error: err.message, ...err.details }); }
         return null;
     }
     if (user.mustChangePin && !allowPinChange) {
@@ -35,7 +43,31 @@ function requireAuth(req, res, requiredRole = null, { parsedUrl = null, allowPin
         sendJson(res, 403, { success: false, error: `${requiredRole} role required`, code: 'FORBIDDEN' });
         return null;
     }
-    return { sub: user.id, role: user.role, user };
+    return { sub: user.id, role: user.role, user, store, db };
 }
 
-module.exports = { sendJson, requireAuth, bearerToken };
+/** Checks a platform operator token. Returns the operator or writes 401 and returns null. */
+function requireOperator(req, res) {
+    const stores = require('./stores');
+    const claims = verifyToken(bearerToken(req));
+    const op = claims && claims.scope === 'platform' ? stores.getOperator(claims.sub) : null;
+    if (!op || (op.tokenVersion || 0) !== (claims.ver || 0)) {
+        sendJson(res, 401, { success: false, error: 'Sign in again', code: 'AUTH_REQUIRED' });
+        return null;
+    }
+    return op;
+}
+
+/** Turns a thrown error into a JSON response. */
+function sendError(req, res, err, path = '') {
+    const { HttpError } = require('./errors');
+    if (err instanceof HttpError) {
+        if (res.headersSent) return res.end();
+        return sendJson(res, err.status, { success: false, error: err.message, ...(err.details || {}) });
+    }
+    console.error(`[${new Date().toISOString()}] ${req.method} ${path} failed:`, err);
+    if (!res.headersSent) sendJson(res, 500, { success: false, error: 'Internal server error' });
+    else res.end();
+}
+
+module.exports = { sendJson, sendError, requireAuth, requireOperator, bearerToken };

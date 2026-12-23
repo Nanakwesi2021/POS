@@ -81,13 +81,45 @@ Prompted by: what does a POS need before it can be used commercially?
 
 These need a business decision, a supplier account or hardware, so they aren't built:
 
-1. **Card payments.** "Card" records a payment taken on a separate terminal. Integrate a processor (Stripe Terminal, Adyen, Square) so card amounts are confirmed, not typed.
-2. **Fiscal and tax compliance.** Many countries require certified fiscal receipts or e-invoicing (e.g. KRA eTIMS, EU fiscal printers). Which applies depends on where the store trades.
-3. **Hardware.** Receipt printers (ESC/POS), cash drawer kick, and barcode scanners beyond keyboard-wedge mode.
-4. **Customers on the server.** Customer records and loyalty points still live only in the browser.
-5. **Database.** The JSON file is fine for one store. Several registers or stores need a real database (PostgreSQL or SQLite) with backups.
-6. **HTTPS and hosting.** Put the server behind TLS and set `OMNIPOS_TOKEN_SECRET` and `OMNIPOS_ALLOWED_ORIGINS` before going beyond localhost.
-7. **Tailwind build** (O3) and a Content-Security-Policy (O5).
+Updated after round 4. Struck items are done.
+
+1. **Card payments.** "Card" still records a payment taken on a separate terminal. Integrating a processor (Stripe Terminal, Adyen, Pesapal) needs a merchant account. M-Pesa is now confirmed by Safaricom (round 4).
+2. **Fiscal and tax compliance.** Kenya requires KRA eTIMS invoices for VAT-registered sellers. Needs KRA registration and an eTIMS integrator or OSCU/VSCU device; not built.
+3. ~~Hardware.~~ Round 4: ESC/POS receipt printing over USB/serial (Chrome/Edge) with cash drawer kick. Keyboard-wedge scanners already worked.
+4. ~~Customers on the server.~~ Done in round 3; this note was out of date.
+5. **Database.** Each store now has its own JSON file with a daily backup (14 kept). That is fine for a handful of stores on one server. Past that, move to PostgreSQL and ship backups off the machine.
+6. **HTTPS and hosting.** See "Hosting several stores" below.
+7. **Tailwind build** (O3) and a Content-Security-Policy (O5). The operator console (`platform.html`) uses no CDN.
+
+## Round 4: hosting several stores, and its controls
+
+- **One server, many stores.** Each store has its own database file under `server/data/stores/`; on first start the existing database becomes store `MAIN`. Tokens carry the store id, and every request reads only that store's data. Live updates (SSE) and approvals are limited to the same store; a manager PIN from one store can't approve in another.
+- **Operators** (the people who host it) sign in to `platform.html` with an email and a 12+ character password (scrypt, throttled). They see counts and totals per store, never sales lines, customers or staff. Create one with `node server/manage.js add-operator you@example.com "Your name"` (password from `OMNIPOS_OPERATOR_PASSWORD` or a prompt). `node server/manage.js list-stores` lists stores.
+- **New stores** start empty with one admin and a random 6-digit PIN shown once, which must be changed at first sign-in.
+- **Billing.** Stores are `trial`, `active`, `suspended` or `closed`, with a paid-until date and 7 days' grace. A suspended or expired store gets 402 on every request until the operator records a payment or reactivates it. Plans cap branches (Basic 1, Pro 3, Enterprise 50).
+- **Self-serve signup** is off unless `OMNIPOS_ALLOW_SIGNUP=1`, and then throttled.
+- **M-Pesa** credentials are encrypted at rest (AES-256-GCM) and never returned. Safaricom's callback URL carries a random per-payment secret, checked in constant time, and the amount must match or the payment fails and raises an alert. A confirmation can pay for one sale only.
+- **Website API keys** look like `opk_<store>_<secret>`. Only a SHA-256 hash is stored, the key is shown once, and it reaches only the online routes. The website can't set prices: orders are priced from the catalog. Stock webhooks are signed with HMAC-SHA256.
+- **Assistant** gets aggregates only (totals, products, stock, branches); no customer names or phone numbers. Managers only.
+- **Lock screen** now takes 4 to 8 digit PINs. It used to send after 4 digits, so anyone with a longer PIN (allowed by the server) could not sign in.
+
+### Hosting several stores
+
+Set these on the server before going beyond localhost:
+
+| Variable | What it is |
+| --- | --- |
+| `OMNIPOS_TOKEN_SECRET` | Long random secret for signing tokens and deriving the settings encryption key. Keep it stable: changing it signs everyone out and makes saved M-Pesa keys unreadable. |
+| `OMNIPOS_ALLOWED_ORIGINS` | The register's web address(es), comma-separated. |
+| `HOST` | `0.0.0.0` to accept outside connections (behind a TLS proxy). |
+| `OMNIPOS_DATA_DIR` | Where store files and backups live. Back this folder up off the machine. |
+| `OMNIPOS_PUBLIC_URL` | The server's public https address, for Safaricom's payment callbacks. |
+| `OMNIPOS_ALLOW_SIGNUP` | `1` to let shops create trial stores themselves. |
+| `OMNIPOS_WEBHOOK_DELAY_MS` | Batching delay for website stock webhooks (default 3000). |
+| `OMNIPOS_MPESA_BASE_URL` | Only for testing against a fake Daraja server. |
+| `ANTHROPIC_API_KEY` | For the assistant, after `npm install @anthropic-ai/sdk` in `server/`. |
+
+Each register needs the store code once (lock screen → Set store code).
 
 ## Round 3: retail features and their controls
 

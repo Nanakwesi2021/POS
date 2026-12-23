@@ -46,8 +46,11 @@ function sign(data) {
     return crypto.createHmac('sha256', SECRET).update(data).digest('base64url');
 }
 
-function issueToken(user, ttlMs = TOKEN_TTL_MS) {
-    const payload = b64url(JSON.stringify({ sub: user.id, role: user.role, ver: user.tokenVersion || 0, exp: Date.now() + ttlMs }));
+/** storeId ties a staff token to one store; platform operator tokens carry scope 'platform' instead. */
+function issueToken(user, ttlMs = TOKEN_TTL_MS, { storeId = null, scope = 'store' } = {}) {
+    const claims = { sub: user.id, role: user.role, ver: user.tokenVersion || 0, exp: Date.now() + ttlMs, scope };
+    if (storeId) claims.sid = storeId;
+    const payload = b64url(JSON.stringify(claims));
     return `${payload}.${sign(payload)}`;
 }
 
@@ -70,6 +73,25 @@ function verifyToken(token) {
 function hasRole(role, required) {
     if (!required) return true;
     return (ROLE_RANK[role] || 0) >= (ROLE_RANK[required] || Infinity);
+}
+
+// ---- Encryption at rest for provider credentials (AES-256-GCM) ----
+
+const SETTINGS_KEY = crypto.createHash('sha256').update(`${SECRET}:settings`).digest();
+
+function encryptSecret(text) {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', SETTINGS_KEY, iv);
+    const data = Buffer.concat([cipher.update(String(text), 'utf8'), cipher.final()]);
+    return `enc$${iv.toString('base64')}$${cipher.getAuthTag().toString('base64')}$${data.toString('base64')}`;
+}
+
+function decryptSecret(stored) {
+    if (typeof stored !== 'string' || !stored.startsWith('enc$')) return '';
+    const [, iv, tag, data] = stored.split('$');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', SETTINGS_KEY, Buffer.from(iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(tag, 'base64'));
+    return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
 }
 
 // ---- Brute-force throttling for PIN / password attempts ----
@@ -113,5 +135,7 @@ module.exports = {
     recordFailure,
     recordSuccess,
     clientKey,
+    encryptSecret,
+    decryptSecret,
     DATA_DIR
 };
