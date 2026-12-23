@@ -4,7 +4,7 @@
  * Operators never see inside a store's sales or staff; they get counts only.
  */
 const stores = require('./stores');
-const { issueToken, recordFailure, recordSuccess } = require('./security');
+const { issueToken, recordFailure } = require('./security');
 const { HttpError } = require('./errors');
 const { throttle } = require('./route-helpers');
 
@@ -23,7 +23,6 @@ module.exports = [
             recordFailure(key);
             throw new HttpError(401, 'Invalid email or password');
         }
-        recordSuccess(key);
         return { operator: { id: op.id, email: op.email, name: op.name }, token: issueToken({ ...op, role: 'Operator' }, OPERATOR_TTL_MS, { scope: 'platform' }) };
     }],
 

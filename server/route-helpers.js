@@ -1,5 +1,5 @@
 const { hasRole, isLocked, clientKey } = require('./security');
-const { requireAuth } = require('./http-utils');
+const { checkApproval } = require('./http-utils');
 const { HttpError } = require('./errors');
 const { DATE } = require('./util');
 
@@ -27,9 +27,9 @@ function approver(ctx, role) {
     if (hasRole(ctx.auth.role, role)) return ctx.auth.user;
     const token = ctx.req.headers['x-approval-token'];
     if (!token) throw new HttpError(403, `${role} approval required`, { code: 'APPROVAL_REQUIRED', role });
-    const approval = requireAuth(ctx.req, ctx.res, role, { token });
-    if (!approval) return null; // response already written
-    if (approval.store.id !== ctx.auth.store.id) throw new HttpError(403, 'Approval must come from this store');
+    const approval = checkApproval(token, ctx.auth, role);
+    if (!approval) throw new HttpError(403, 'That approval is no longer valid. Ask for it again.', { code: 'APPROVAL_INVALID', role });
+    ctx.approval = approval; // spent once the action succeeds, so a typo doesn't need a second PIN
     return approval.user;
 }
 

@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { HttpError } = require('../errors');
 const { cleanText, uid } = require('../util');
 const { encryptSecret, decryptSecret } = require('../security');
+const { webhookProblem } = require('../webhook');
 
 const hashKey = key => crypto.createHash('sha256').update(key).digest('hex');
 
@@ -65,7 +66,8 @@ const methods = {
         const next = { ...cur };
         if (input.webhookUrl !== undefined) {
             const url = cleanText(input.webhookUrl, 500);
-            if (url && !/^https:\/\//.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url)) throw new HttpError(400, 'Webhook address must start with https://');
+            const problem = url && webhookProblem(url);
+            if (problem) throw new HttpError(400, problem);
             next.webhookUrl = url;
             if (url && !cur.webhookSecret) next.webhookSecret = encryptSecret(crypto.randomBytes(24).toString('hex'));
         }
@@ -129,7 +131,8 @@ const methods = {
             }
             if (!customer && c.email) customer = this.data.customers.find(x => x.email && x.email.toLowerCase() === String(c.email).toLowerCase()) || null;
             if (!customer) customer = this.createCustomer({ name, phone: c.phone, email: c.email, notes: 'Created by an online order' }, 'ONLINE');
-            const quote = this.quote(input.items, input.discountCode || null, { customer });
+            // Nobody has proved who they are here, only typed a phone number: list prices, not group prices.
+            const quote = this.quote(input.items, input.discountCode || null);
             const branchId = input.branchId || (this.data.onlineSettings || {}).defaultBranch || 'MAIN';
             const shipTo = fulfilment === 'ship' ? cleanText(input.shipTo, 300) : null;
             if (fulfilment === 'ship' && !shipTo) throw new HttpError(400, 'A delivery address is required');

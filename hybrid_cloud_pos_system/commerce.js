@@ -374,6 +374,7 @@ function applyServerProducts(products) {
     renderCatalog();
     renderCart();
     renderInventoryTable();
+    renderNotifications();
 }
 
 async function loadCatalog() {
@@ -382,11 +383,23 @@ async function loadCatalog() {
 }
 
 let eventSource = null;
-function connectEvents() {
+let eventRetry = null;
+let eventAttempt = 0;
+/** Live updates. Each connection needs a fresh one-minute ticket, so reconnecting is done here, not by the browser. */
+async function connectEvents() {
     disconnectEvents();
-    const token = getApiToken();
-    if (!token || typeof EventSource === "undefined") return;
-    eventSource = new EventSource(`${API_BASE}/api/v1/events?token=${encodeURIComponent(token)}`);
+    if (!getApiToken() || typeof EventSource === "undefined") return;
+    const attempt = ++eventAttempt;
+    const retry = () => {
+        if (attempt !== eventAttempt || !getApiToken()) return;
+        disconnectEvents();
+        eventRetry = setTimeout(async () => { await connectEvents(); loadCatalog(); }, 5000 + Math.random() * 10000);
+    };
+    const res = await apiJson("/api/v1/events/ticket", { method: "POST" });
+    if (attempt !== eventAttempt) return; // signed out or reconnected meanwhile
+    if (!res.ok) { retry(); return; }
+    eventSource = new EventSource(`${API_BASE}/api/v1/events?ticket=${encodeURIComponent(res.data.ticket)}`);
+    eventSource.addEventListener("error", retry);
     const onProducts = e => {
         try {
             const data = JSON.parse(e.data);
@@ -398,6 +411,8 @@ function connectEvents() {
 }
 
 function disconnectEvents() {
+    eventAttempt++;
+    clearTimeout(eventRetry);
     if (eventSource) { eventSource.close(); eventSource = null; }
 }
 

@@ -1,4 +1,4 @@
-const { verifyToken, hasRole } = require('./security');
+const { verifyToken, hasRole, approvalUsed } = require('./security');
 
 function sendJson(res, status, payload) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -6,12 +6,20 @@ function sendJson(res, status, payload) {
     return true;
 }
 
-function bearerToken(req, parsedUrl) {
+function bearerToken(req) {
     const header = req.headers.authorization || '';
-    if (header.startsWith('Bearer ')) return header.slice(7).trim();
-    // EventSource cannot set headers, so the SSE stream accepts ?token=.
-    if (parsedUrl) return parsedUrl.searchParams.get('token');
-    return null;
+    return header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+}
+
+/** The store and staff member a token belongs to, if both are still good. Null otherwise. */
+function resolveStaff(token, scope) {
+    const stores = require('./stores');
+    const claims = verifyToken(token);
+    const store = claims && claims.scope === scope && claims.sid ? stores.getStore(claims.sid) : null;
+    const db = store && stores.storeDb(store);
+    const user = db && db.getRawUser(claims.sub);
+    if (!user || user.status !== 'Active' || (user.tokenVersion || 0) !== (claims.ver || 0)) return null;
+    return { claims, store, db, user };
 }
 
 /**
@@ -20,16 +28,14 @@ function bearerToken(req, parsedUrl) {
  * change all invalidate old tokens at once).
  * Returns { sub, role, user, store, db } or writes 401/402/403 and returns null.
  */
-function requireAuth(req, res, requiredRole = null, { parsedUrl = null, allowPinChange = false, token = null } = {}) {
+function requireAuth(req, res, requiredRole = null, { allowPinChange = false } = {}) {
     const stores = require('./stores');
-    const claims = verifyToken(token || bearerToken(req, parsedUrl));
-    const store = claims && claims.scope === 'store' && claims.sid ? stores.getStore(claims.sid) : null;
-    const db = store && stores.storeDb(store);
-    const user = db && db.getRawUser(claims.sub);
-    if (!user || user.status !== 'Active' || (user.tokenVersion || 0) !== (claims.ver || 0)) {
+    const found = resolveStaff(bearerToken(req), 'store');
+    if (!found) {
         sendJson(res, 401, { success: false, error: 'Sign in again', code: 'AUTH_REQUIRED' });
         return null;
     }
+    const { store, db, user } = found;
     const billing = stores.billingState(store);
     if (!billing.ok) {
         try { stores.assertCanTrade(store); } catch (err) { sendJson(res, err.status, { success: false, error: err.message, ...err.details }); }
@@ -44,6 +50,17 @@ function requireAuth(req, res, requiredRole = null, { parsedUrl = null, allowPin
         return null;
     }
     return { sub: user.id, role: user.role, user, store, db };
+}
+
+/**
+ * Checks a manager's approval token: right store, given to this cashier, not used before, and
+ * the approver still has the role. Returns { user, id, exp } or null.
+ */
+function checkApproval(token, auth, role) {
+    const found = resolveStaff(token, 'approval');
+    if (!found || found.store.id !== auth.store.id || found.claims.for !== auth.sub) return null;
+    if (found.user.mustChangePin || !hasRole(found.user.role, role) || approvalUsed(found.claims.jti)) return null;
+    return { user: found.user, id: found.claims.jti, exp: found.claims.exp };
 }
 
 /** Checks a platform operator token. Returns the operator or writes 401 and returns null. */
@@ -70,4 +87,4 @@ function sendError(req, res, err, path = '') {
     else res.end();
 }
 
-module.exports = { sendJson, sendError, requireAuth, requireOperator, bearerToken };
+module.exports = { sendJson, sendError, requireAuth, requireOperator, resolveStaff, checkApproval };

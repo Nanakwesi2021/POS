@@ -7,6 +7,16 @@ const { dateRange, approver, throttle } = require('./route-helpers');
 const { maskCode } = require('./modules/customers');
 const stores = require('./stores');
 
+/**
+ * Cash goes into a drawer that gets counted, and M-Pesa can be confirmed. Nothing here checks a card
+ * or QR payment, so a manager vouches for it before it becomes a gift card or clears a debt.
+ */
+function vouched(ctx) {
+    const method = ctx.db.takingMethod(ctx.body.method);
+    if (method === 'Cash' || (method === 'Mobile Money' && ctx.db.mpesaRequired())) return true;
+    return Boolean(approver(ctx, 'Manager'));
+}
+
 const inventoryChanged = ctx => ctx.broadcast('INVENTORY_UPDATED', { products: ctx.db.getProducts() });
 
 /** Gift card numbers are bearer credentials: only the last four digits go back to registers. */
@@ -24,10 +34,14 @@ module.exports = [
         customer: ctx.db.updateCustomer(id, ctx.body, ctx.auth.sub, { canSetLimit: hasRole(ctx.auth.role, 'Manager') })
     })],
     ['POST', /^\/api\/v1\/customers\/([\w-]+)\/store-credit$/, 'Manager', (ctx, id) => ctx.db.adjustStoreCredit(id, ctx.body.amount, ctx.body.reason, ctx.auth.sub)],
-    ['POST', /^\/api\/v1\/customers\/([\w-]+)\/repayments$/, null, (ctx, id) => ({ status: 201, ...ctx.db.recordRepayment(id, ctx.body, ctx.auth.sub) })],
+    ['POST', /^\/api\/v1\/customers\/([\w-]+)\/repayments$/, null, (ctx, id) => {
+        if (!vouched(ctx)) return undefined;
+        return { status: 201, ...ctx.db.recordRepayment(id, ctx.body, ctx.auth.sub) };
+    }],
 
     // ---------------------------------------------------------------- gift cards
     ['POST', /^\/api\/v1\/gift-cards$/, null, ctx => {
+        if (!vouched(ctx)) return undefined;
         const card = ctx.db.issueGiftCard(ctx.body, ctx.auth.sub);
         // The full number is shown once, at issue, so it can be printed for the customer.
         return { status: 201, giftCard: { ...publicCard(card), number: card.code } };

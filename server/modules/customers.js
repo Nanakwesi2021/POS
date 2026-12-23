@@ -167,6 +167,8 @@ const methods = {
             if (p.method === 'Store Credit') need.credit += cents(p.amount);
             if (p.method === 'Loyalty Points') need.points += this.pointsFor(cents(p.amount));
             if (p.method === 'On Account') need.account += cents(p.amount);
+            // Spaces don't matter in a card number, so they mustn't make one card look like two.
+            if (p.method === 'Gift Card') p.reference = String(p.reference).replace(/\s/g, '');
             if (p.method === 'Gift Card') cards[p.reference] = (cards[p.reference] || 0) + cents(p.amount);
         });
         if (need.credit && need.credit > cents(customer.storeCredit)) throw new HttpError(409, `${customer.name} has ${customer.storeCredit.toFixed(2)} store credit`);
@@ -205,6 +207,7 @@ const methods = {
             if (!customer) throw new HttpError(400, 'Store credit needs a customer');
             this.ledger(customer, 'credit', amountCents, refundRef, 'Refund to store credit', actor);
         }
+        if (method === 'On Account') this.ledger(customer, 'account', -amountCents, refundRef, 'Refund taken off the account', actor);
         if (method === 'Gift Card') this.moveGiftCard(cleanText(reference, 64), amountCents, refundRef, actor, { allowInactive: false });
     },
 
@@ -229,8 +232,10 @@ const methods = {
         const amount = cents(input.amount);
         if (amount > cents(customer.accountBalance)) throw new HttpError(409, `${customer.name} owes ${customer.accountBalance.toFixed(2)}`);
         const method = this.takingMethod(input.method);
+        const intents = this.checkOutsideSale(method, amount, input.reference);
         return this.transaction(() => {
             const ref = this.nextNumber('repayment', 'PAY');
+            this.markIntentsUsed(intents, ref, { actor });
             this.takeMoney(method, amount, input.registerId, `Account repayment ${ref} from ${customer.name}`, actor);
             const entry = this.ledger(customer, 'account', -amount, ref, `Repayment by ${method}`, actor);
             this.addAuditLog('CUSTOMER', `Repayment ${ref} of ${dollars(amount).toFixed(2)} from ${customer.id} (${method})`, actor, 'INFO', false);
@@ -243,6 +248,13 @@ const methods = {
         const method = TAKING_METHODS.find(m => m.toLowerCase() === String(raw || 'Cash').toLowerCase());
         if (!method) throw new HttpError(400, `Method must be one of: ${TAKING_METHODS.join(', ')}`);
         return method;
+    },
+
+    /** M-Pesa for a gift card or repayment must be confirmed, just like on a sale. */
+    checkOutsideSale(method, amountCents, reference) {
+        const list = [{ method, amount: dollars(amountCents), reference: cleanText(reference, 64) || null }];
+        this.checkIntents(list);
+        return list;
     },
 
     /** Money taken outside a sale (gift cards, repayments). Cash goes into the open drawer. */
@@ -284,10 +296,12 @@ const methods = {
         const method = this.takingMethod(input.method);
         const customer = input.customerId ? this.getCustomer(input.customerId) : null;
         if (input.customerId && !customer) throw new HttpError(404, 'Customer not found');
+        const intents = this.checkOutsideSale(method, cents(input.amount), input.reference);
         return this.transaction(() => {
             let code;
             do { code = String(crypto.randomInt(1e11, 1e12)) + String(crypto.randomInt(1000, 10000)); } while (this.getGiftCard(code));
             const amount = cents(input.amount);
+            this.markIntentsUsed(intents, `Gift card ${maskCode(code)}`, { actor });
             this.takeMoney(method, amount, input.registerId, `Gift card ${maskCode(code)} sold`, actor);
             const card = {
                 code,

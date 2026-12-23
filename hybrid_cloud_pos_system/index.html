@@ -15,108 +15,11 @@
     <link rel="apple-touch-icon" href="./pos_icon.png">
     
     <!-- Tailwind CSS & Modern Web Fonts -->
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/>
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
-    
-    <!-- Custom Tailwind Theme Configurations -->
-    <script id="tailwind-config">
-        tailwind.config = {
-            darkMode: "class",
-            theme: {
-                extend: {
-                    colors: {
-                        "primary": "#1F6F5C",
-                        "primary-hover": "#185A4A",
-                        "primary-fixed-dim": "#185A4A",
-                        "primary-container": "#EEF5F2",
-                        "on-primary": "#ffffff",
-                        "on-primary-container": "#0F362D",
-                        "secondary": "#36566F",
-                        "secondary-container": "#EFF3F6",
-                        "on-secondary": "#ffffff",
-                        "on-secondary-container": "#182734",
-                        "background": "#F7F6F3",
-                        "on-background": "#1C1B19",
-                        "surface": "#ffffff",
-                        "surface-bright": "#ffffff",
-                        "surface-dim": "#F7F6F3",
-                        "surface-container": "#EFEEEA",
-                        "surface-container-low": "#F7F6F3",
-                        "surface-container-lowest": "#ffffff",
-                        "surface-container-high": "#E3E1DB",
-                        "surface-container-highest": "#CFCCC4",
-                        "on-surface": "#1C1B19",
-                        "on-surface-variant": "#5B5852",
-                        "outline": "#9A968D",
-                        "outline-variant": "#E3E1DB",
-                        "error": "#B3261E",
-                        "error-container": "#FBEDEC",
-                        "on-error": "#ffffff",
-                        "on-error-container": "#5F120E",
-                        // Hard-coded Tailwind palette classes in the markup resolve to the house scales.
-                        "slate": { 50: "#F7F6F3", 100: "#EFEEEA", 200: "#E3E1DB", 300: "#CFCCC4", 400: "#9A968D", 500: "#77736A", 600: "#5B5852", 700: "#45423D", 800: "#2E2C29", 900: "#1C1B19", 950: "#121110" },
-                        "gray": { 50: "#F7F6F3", 100: "#EFEEEA", 200: "#E3E1DB", 300: "#CFCCC4", 400: "#9A968D", 500: "#77736A", 600: "#5B5852", 700: "#45423D", 800: "#2E2C29", 900: "#1C1B19", 950: "#121110" },
-                        "emerald": { 50: "#EEF5F2", 100: "#D7E8E1", 200: "#B0D1C4", 300: "#82B4A2", 400: "#4F907A", 500: "#2F7864", 600: "#1F6F5C", 700: "#185A4A", 800: "#13463A", 900: "#0F362D", 950: "#08201A" },
-                        "teal": { 50: "#EEF5F2", 100: "#D7E8E1", 200: "#B0D1C4", 300: "#82B4A2", 400: "#4F907A", 500: "#2F7864", 600: "#1F6F5C", 700: "#185A4A", 800: "#13463A", 900: "#0F362D", 950: "#08201A" },
-                        "purple": { 50: "#EFF3F6", 100: "#DBE4EB", 200: "#B8C9D6", 300: "#8EA8BC", 400: "#6585A0", 500: "#476A86", 600: "#36566F", 700: "#2B455A", 800: "#213546", 900: "#182734", 950: "#0E1820" },
-                        "indigo": { 50: "#EFF3F6", 100: "#DBE4EB", 200: "#B8C9D6", 300: "#8EA8BC", 400: "#6585A0", 500: "#476A86", 600: "#36566F", 700: "#2B455A", 800: "#213546", 900: "#182734", 950: "#0E1820" },
-                        "violet": { 50: "#EFF3F6", 100: "#DBE4EB", 200: "#B8C9D6", 300: "#8EA8BC", 400: "#6585A0", 500: "#476A86", 600: "#36566F", 700: "#2B455A", 800: "#213546", 900: "#182734", 950: "#0E1820" },
-                        "sky": { 50: "#EFF3F6", 100: "#DBE4EB", 200: "#B8C9D6", 300: "#8EA8BC", 400: "#6585A0", 500: "#476A86", 600: "#36566F", 700: "#2B455A", 800: "#213546", 900: "#182734", 950: "#0E1820" }
-                    },
-                    borderRadius: {
-                        "DEFAULT": "0.25rem",
-                        "md": "0.3125rem",
-                        "lg": "0.375rem",
-                        "xl": "0.375rem",
-                        "2xl": "0.5rem",
-                        "3xl": "0.5rem",
-                        "full": "9999px"
-                    },
-                    boxShadow: {
-                        "card": "none",
-                        "card-hover": "none",
-                        "glow-primary": "none",
-                        "inner-subtle": "none",
-                        "xs": "none",
-                        "sm": "none",
-                        "DEFAULT": "none",
-                        "md": "0 1px 2px rgba(28, 27, 25, 0.06)",
-                        "lg": "0 1px 2px rgba(28, 27, 25, 0.06)",
-                        "xl": "0 24px 60px -24px rgba(28, 27, 25, 0.30)",
-                        "2xl": "0 24px 60px -24px rgba(28, 27, 25, 0.30)"
-                    },
-                    // These names are used throughout the markup but were never defined, so spacing and sizes silently fell back to nothing.
-                    spacing: {
-                        "gutter": "1rem",
-                        "container-padding": "1.5rem",
-                        "margin-tablet": "1.25rem"
-                    },
-                    fontSize: {
-                        "display-lg": ["2.25rem", { lineHeight: "2.5rem", fontWeight: "600" }],
-                        "headline-lg": ["1.5rem", { lineHeight: "2rem", fontWeight: "600" }],
-                        "headline-md": ["1.125rem", { lineHeight: "1.5rem", fontWeight: "600" }],
-                        "label-xl": ["0.9375rem", { lineHeight: "1.375rem", fontWeight: "500" }],
-                        "label-md": ["0.8125rem", { lineHeight: "1.125rem", fontWeight: "500" }],
-                        "body-md": ["0.9375rem", { lineHeight: "1.5rem" }]
-                    },
-                    fontFamily: {
-                        "sans": ["'IBM Plex Sans'", "system-ui", "sans-serif"],
-                        "headline": ["'IBM Plex Sans'", "system-ui", "sans-serif"],
-                        "mono": ["'IBM Plex Mono'", "ui-monospace", "monospace"],
-                        "mono-price": ["'IBM Plex Mono'", "ui-monospace", "monospace"],
-                        "body-md": ["'IBM Plex Sans'", "system-ui", "sans-serif"],
-                        "headline-lg": ["'IBM Plex Sans'", "system-ui", "sans-serif"],
-                        "headline-md": ["'IBM Plex Sans'", "system-ui", "sans-serif"],
-                        "label-xl": ["'IBM Plex Sans'", "system-ui", "sans-serif"],
-                        "label-md": ["'IBM Plex Sans'", "system-ui", "sans-serif"]
-                    }
-                }
-            }
-        }
-    </script>
+    <!-- Everything the register runs comes from its own server: no other site can change it, and it works offline.
+         Pictures may come from any https address. connect-src allows an API on another https host. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; connect-src 'self' https: http://localhost:3000 http://127.0.0.1:3000; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta name="referrer" content="no-referrer">
+    <link rel="stylesheet" href="./fonts/fonts.css">
     
     <style>
         body { 
@@ -218,8 +121,9 @@
         #tab-inventory th:first-child, #tab-inventory td:first-child { padding-left: 1.25rem; }
         #tab-inventory td.font-mono { font-size: 0.8rem; }
     </style>
+    <link rel="stylesheet" href="./styles.css">
 </head>
-<body class="bg-background text-on-background min-h-screen overflow-hidden flex flex-col antialiased selection:bg-primary/20 selection:text-primary">
+<body class="bg-background text-on-background h-dvh overflow-hidden flex flex-col antialiased selection:bg-primary/20 selection:text-primary">
 
     <!-- TopAppBar -->
     <header class="bg-white border-b border-slate-200/90 flex justify-between items-center w-full px-6 h-16 z-40 sticky top-0 shadow-xs">
@@ -260,7 +164,7 @@
                 <div class="relative">
                     <button id="notification-bell-btn" class="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white text-slate-600 hover:text-slate-900 transition-all relative cursor-pointer" title="System Alerts & Notifications">
                         <span class="material-symbols-outlined text-[18px]">notifications</span>
-                        <span id="notification-badge-count" class="absolute -top-1 -right-1 w-4 h-4 bg-rose-500 text-white font-bold text-[9px] rounded-full flex items-center justify-center shadow-xs">3</span>
+                        <span id="notification-badge-count" class="hidden absolute -top-1 -right-1 w-4 h-4 bg-rose-500 text-white font-bold text-[10px] rounded-full flex items-center justify-center shadow-xs"></span>
                     </button>
                     <!-- Notification Dropdown Panel -->
                     <div id="notification-dropdown" class="hidden absolute right-0 mt-3 w-80 bg-white border border-slate-200 rounded-2xl shadow-2xl z-[200] p-4 space-y-3">
@@ -269,24 +173,9 @@
                                 <span class="material-symbols-outlined text-primary text-[18px]">notifications_active</span>
                                 <span>System Alerts</span>
                             </h4>
-                            <button id="clear-notifications-btn" class="text-[11px] text-primary font-bold hover:underline cursor-pointer">Clear All</button>
+                            
                         </div>
-                        <div id="notification-list" class="space-y-2 max-h-60 overflow-y-auto no-scrollbar">
-                            <div class="p-2.5 bg-amber-50/80 border border-amber-200 rounded-xl text-xs space-y-0.5">
-                                <div class="font-bold text-amber-900 flex items-center gap-1">
-                                    <span class="material-symbols-outlined text-[16px] text-amber-600">warning</span>
-                                    Low Inventory Warning
-                                </div>
-                                <p class="text-amber-800 text-[11px]">Leather Briefcase (SKU: LBC-002) is down to 8 units in stock.</p>
-                            </div>
-                            <div class="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl text-xs space-y-0.5">
-                                <div class="font-bold text-blue-900 flex items-center gap-1">
-                                    <span class="material-symbols-outlined text-[16px] text-blue-600">cloud_sync</span>
-                                    Offline Queue Status
-                                </div>
-                                <p class="text-blue-800 text-[11px]">Local ledger ready for cloud sync.</p>
-                            </div>
-                        </div>
+                        <div id="notification-list" class="space-y-2 max-h-60 overflow-y-auto no-scrollbar"></div>
                     </div>
                 </div>
 
@@ -309,20 +198,20 @@
             <!-- Unified User Role & Profile Switcher Pill -->
             <button id="role-switcher-badge-btn" class="flex items-center gap-2.5 pl-1.5 pr-3 py-1 bg-white hover:bg-slate-50 border border-slate-200/90 rounded-full transition-all shadow-xs hover:shadow-sm cursor-pointer group ml-1" title="Active Station User — Click to Switch Role / Profile">
                 <div class="w-8 h-8 rounded-full overflow-hidden border border-slate-200 shadow-xs shrink-0 ring-1 ring-slate-100" id="header-avatar-container">
-                    <img id="header-user-avatar" class="w-full h-full object-cover" alt="Sarah Jenkins" src="https://lh3.googleusercontent.com/aida-public/AB6AXuBle3Q8ncL1e_Mh38_1ncnQeqMgRzKH3fQm90egGwO2y_dDO6hd8X3bZ72qZIxoL8oRec2hGo75bJNyscBL-DgEx5NcO15Yb5pxOGmwuCHLD8kJcDhOg30kTUQ8dVdimOH3t5u97AJp1hUpoVU_QS2ix3Jej2K3MHzQ78XxcNbQMEk3rnHl1Wu1g4q0sK06q7uSy2HUXtMp1c1uEHdUngLhtEu_xtSVrRvrOgHXKUdqYzWhRiilvZ5I_OyY1X-eh1dyUbGLDiVgElPA"/>
+                    <img id="header-user-avatar" class="w-full h-full object-cover" alt="" src="./pos_icon.png"/>
                 </div>
                 <div class="flex flex-col text-left leading-tight">
                     <span id="role-badge-role" class="text-[9px] font-semibold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded-md w-fit">ADMIN</span>
-                    <span id="role-badge-name" class="text-xs font-bold text-slate-800 truncate max-w-[100px]">Sarah Jenkins</span>
+                    <span id="role-badge-name" class="text-xs font-bold text-slate-800 truncate max-w-[100px]">Signed out</span>
                 </div>
                 <span class="material-symbols-outlined text-[16px] text-slate-400 group-hover:text-slate-700 transition-colors">expand_more</span>
             </button>
         </div>
     </header>
 
-    <div class="flex flex-1 h-[calc(100vh-48px)] overflow-hidden">
+    <div class="flex flex-1 min-h-0 overflow-hidden">
         <!-- SideNavBar -->
-        <nav class="w-64 pt-4 bg-surface-container-low dark:bg-surface-container-lowest border-r border-outline-variant flex flex-col py-margin-tablet flex-shrink-0">
+        <nav class="w-64 pt-4 bg-surface-container-low dark:bg-surface-container-lowest border-r border-outline-variant flex flex-col py-margin-tablet flex-shrink-0 overflow-y-auto">
             <div class="hidden">
                 <div class="flex items-center gap-3">
                     <div class="w-10 h-10 bg-primary rounded-lg flex items-center justify-center text-on-primary">
@@ -1254,20 +1143,10 @@
                             <h3 class="font-title-md font-bold text-on-surface">System Maintenance & Optimization</h3>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <button id="admin-clear-cache-btn" class="p-4 bg-surface-container-low hover:bg-surface-container border border-outline-variant rounded-xl text-left transition-colors space-y-1">
-                                <span class="material-symbols-outlined text-amber-600 text-[20px]">cleaning_services</span>
-                                <h4 class="font-bold text-xs text-on-surface">Purge Transient Cache</h4>
-                                <p class="text-[11px] text-on-surface-variant">Clear UI states and temporary offline buffers.</p>
-                            </button>
-                            <button id="admin-reindex-btn" class="p-4 bg-surface-container-low hover:bg-surface-container border border-outline-variant rounded-xl text-left transition-colors space-y-1">
-                                <span class="material-symbols-outlined text-primary text-[20px]">dataset</span>
-                                <h4 class="font-bold text-xs text-on-surface">Re-index Product Catalog</h4>
-                                <p class="text-[11px] text-on-surface-variant">Optimize search indices for SKU & category filters.</p>
-                            </button>
                             <button id="admin-sync-audit-btn" class="p-4 bg-surface-container-low hover:bg-surface-container border border-outline-variant rounded-xl text-left transition-colors space-y-1">
                                 <span class="material-symbols-outlined text-green-600 text-[20px]">sync</span>
-                                <h4 class="font-bold text-xs text-on-surface">Verify Sync Integrity</h4>
-                                <p class="text-[11px] text-on-surface-variant">Validate local transactions against ledger checksums.</p>
+                                <h4 class="font-bold text-xs text-on-surface">Check records</h4>
+                                <p class="text-[11px] text-on-surface-variant">Checks that the audit log is intact and all sales have synced.</p>
                             </button>
                         </div>
                     </div>
@@ -1598,19 +1477,19 @@
 
             <!-- PIN keypad -->
             <div class="grid grid-cols-3 gap-3 w-full max-w-[280px]">
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="1">1</button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="2">2</button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="3">3</button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="4">4</button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="5">5</button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="6">6</button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="7">7</button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="8">8</button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="9">9</button>
-                <button id="pin-clear" class="w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all flex items-center justify-center">
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="1">1</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="2">2</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="3">3</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="4">4</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="5">5</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="6">6</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="7">7</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="8">8</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="9">9</button>
+                <button id="pin-clear" class="w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all flex items-center justify-center">
                     <span class="material-symbols-outlined text-sm">backspace</span>
                 </button>
-                <button class="pin-keypad-btn w-16 h-16 bg-white/10 hover:bg-white/20 rounded-full font-bold text-xl transition-all" data-val="0">0</button>
+                <button class="pin-keypad-btn w-16 h-16 bg-surface-container hover:bg-surface-container-high rounded-full font-bold text-xl transition-all" data-val="0">0</button>
                 <button id="pin-ok" class="w-16 h-16 bg-primary text-on-primary hover:opacity-90 rounded-full font-bold text-sm transition-all disabled:opacity-40" disabled aria-label="Unlock">OK</button>
             </div>
             
@@ -2225,10 +2104,10 @@
                     </div>
                     <div>
                         <div class="flex items-center gap-2">
-                            <span class="font-bold text-sm text-purple-950" id="role-switcher-active-name">Sarah Jenkins</span>
+                            <span class="font-bold text-sm text-purple-950" id="role-switcher-active-name">Signed out</span>
                             <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-purple-200 text-purple-900" id="role-switcher-active-badge">Admin</span>
                         </div>
-                        <div class="text-xs text-purple-800 font-mono" id="role-switcher-active-id">EMP-901 • sarah@omnipos.io</div>
+                        <div class="text-xs text-purple-800 font-mono" id="role-switcher-active-id"></div>
                     </div>
                 </div>
                 <span class="px-2.5 py-1 text-xs font-bold text-emerald-700 bg-emerald-100 rounded-full border border-emerald-200 flex items-center gap-1">
@@ -2479,21 +2358,17 @@
             { id: 6, name: "Bluetooth Speaker", price: 119.00, stock: 31, sku: "BTS-006", category: "Electronics", image: "https://lh3.googleusercontent.com/aida-public/AB6AXuDLuP0AGQ3lzSj2-P6mMeCI21TbMVLc9kak3AJvwtW_7Q2UMDnD1AHg2bOqiexsevRv47lAv4s3G5wiZYwS3s-_9f_G4tqgr5p3TRGGBRzUtu0_bJOj-70lTOuWEQhRB_CIkyV8UYf1ar1up2BgAMLcrJHsv2sYmBPYUTP0svB4Ncc5MUZB61w11HjmPg3skL9_Sb79B1hDvsB8dReh3XZrNoDAf16GU-d4aUXguydviLC_u-rGwd9IQadxFnXRQn71xBil6ws77lJx", initialStock: 31 }
         ];
 
-        const DEFAULT_INITIAL_CUSTOMERS = [
-            { id: 1, name: "Alice Johnson", phone: "555-0192", tier: "Gold Tier", points: 450 },
-            { id: 2, name: "Robert Miller", phone: "555-0239", tier: "Platinum Tier", points: 890 },
-            { id: 3, name: "Claire Davies", phone: "555-0811", tier: "Silver Tier", points: 120 }
-        ];
+        const DEFAULT_INITIAL_CUSTOMERS = [];
 
         // Display cache only. Staff, roles and PINs live on the server; nothing secret is stored here.
         const DEFAULT_INITIAL_USERS = [];
 
         const DEFAULT_STORE_PROFILE = {
-            storeName: "OmniPOS Flagship Store",
-            branchCode: "BR-MAIN-01",
-            taxId: "VAT-8940291-US",
-            phone: "+1 (555) 019-2831",
-            address: "742 Evergreen Terrace, Sector 4",
+            storeName: "My store",
+            branchCode: "",
+            taxId: "",
+            phone: "",
+            address: "",
             receiptHeader: "Thank you for shopping at OmniPOS!",
             receiptFooter: "Keep receipt for returns within 30 days. Have a great day!",
             maxDiscount: 25
@@ -2892,8 +2767,9 @@
                 .replace(/'/g, "&#039;");
         }
 
-        // Backend API. Override with window.OMNIPOS_API_BASE before this script runs.
-        const API_BASE = (window.OMNIPOS_API_BASE || "http://localhost:3000").replace(/\/$/, "");
+        // Backend API: port 3000 on this machine, or the site the register was opened from once hosted
+        // (the proxy sends /api to the server). Set window.OMNIPOS_API_BASE before this script to use another.
+        const API_BASE = (window.OMNIPOS_API_BASE ?? (["localhost", "127.0.0.1"].includes(location.hostname) ? "http://localhost:3000" : location.origin)).replace(/\/$/, "");
         const API_TOKEN_KEY = "omnipos_api_token";
 
         function getApiToken() {
@@ -2908,6 +2784,23 @@
                 if (res.status === 401) sessionStorage.removeItem(API_TOKEN_KEY);
                 return res;
             });
+        }
+
+        // What needs attention on this register: sales waiting to sync, then products running out.
+        function renderNotifications() {
+            const list = document.getElementById("notification-list");
+            const badge = document.getElementById("notification-badge-count");
+            if (!list || !badge) return;
+            const waiting = unsyncedTransactions().length;
+            const low = getApiToken() ? state.products.filter(p => p.stock <= (p.reorderLevel ?? 0)).sort((a, b) => a.stock - b.stock) : [];
+            const row = (icon, title, text) => `<div class="p-2.5 bg-surface-container-low border border-outline-variant rounded-xl text-xs space-y-0.5"><div class="font-bold flex items-center gap-1"><span class="material-symbols-outlined text-[16px]">${icon}</span>${title}</div><p class="text-on-surface-variant">${text}</p></div>`;
+            const rows = [];
+            if (waiting) rows.push(row("cloud_sync", "Sales waiting to sync", `${waiting} saved on this register only.`));
+            low.slice(0, 20).forEach(p => rows.push(row("inventory_2", escapeHTML(p.name), p.stock > 0 ? `${Number(p.stock)} left` : "Out of stock")));
+            list.innerHTML = rows.join("") || `<p class="text-center text-on-surface-variant text-xs py-4">Nothing needs attention.</p>`;
+            const count = low.length + (waiting ? 1 : 0);
+            badge.textContent = count > 99 ? "99+" : count;
+            badge.classList.toggle("hidden", !count);
         }
 
         function unsyncedTransactions() {
@@ -4067,14 +3960,18 @@
         }
 
         // New sale click triggers
+        // Escape closes the window too. The finished sale must be cleared either way: a second sale under
+        // the same transaction id would be taken for a repeat of the first and never recorded.
+        elements.successDialog.addEventListener("close", startNewSale);
+
         function startNewSale() {
+            if (elements.successDialog.open) { elements.successDialog.close(); return; } // closing it brings us back here
             state.cart = [];
             state.currentCustomer = null;
             elements.customerNameDisplay.innerText = "Guest Checkout";
             renderCart();
             renderCatalog();
             generateTransactionId();
-            elements.successDialog.close();
         }
 
         // OTHER TABS DETAILS MOCKUP RENDERING
@@ -4608,7 +4505,7 @@
 
             // Help center
             document.getElementById("help-btn").addEventListener("click", () => {
-                showToast("OmniPOS Help: PIN is 1234. Docs at omnipos.io/docs", "info");
+                showToast("Forgot your PIN? An admin can reset it under Admin → Staff.", "info");
                 addLogEntry("HELP: User requested support documentation.");
             });
 
@@ -4955,27 +4852,15 @@
             }
 
             // Maintenance Buttons
-            const clearCacheBtn = document.getElementById("admin-clear-cache-btn");
-            if (clearCacheBtn) {
-                clearCacheBtn.addEventListener("click", () => {
-                    showToast("Transient cache & UI buffers purged", "success");
-                    addAuditLogEntry("SYSTEM", null, "Purged transient UI cache & offline buffers", "INFO");
-                });
-            }
-
-            const reindexBtn = document.getElementById("admin-reindex-btn");
-            if (reindexBtn) {
-                reindexBtn.addEventListener("click", () => {
-                    showToast("Product catalog search index rebuilt", "success");
-                    addAuditLogEntry("SYSTEM", null, "Re-indexed product catalog search tree", "INFO");
-                });
-            }
-
             const syncAuditBtn = document.getElementById("admin-sync-audit-btn");
             if (syncAuditBtn) {
-                syncAuditBtn.addEventListener("click", () => {
-                    showToast("Sync integrity verified: 0 ledger discrepancies found", "success");
-                    addAuditLogEntry("SECURITY", null, "Verified sync ledger checksums & transaction integrity", "INFO");
+                syncAuditBtn.addEventListener("click", async () => {
+                    const res = await apiJson("/api/v1/audit/verify");
+                    if (!res.ok) { showToast(res.data.error || "Could not check the records.", "error"); return; }
+                    const waiting = unsyncedTransactions().length;
+                    const log = res.data.integrity;
+                    if (!log.valid) showToast(`The audit log was changed at entry ${log.brokenAt}: ${log.problem}.`, "error");
+                    else showToast(`Audit log intact (${log.entries} entries). ${waiting ? `${waiting} sale(s) still to sync.` : "All sales synced."}`, waiting ? "warning" : "success");
                 });
             }
 
@@ -5006,13 +4891,11 @@
             // Notification Bell Drawer Toggle
             const bellBtn = document.getElementById("notification-bell-btn");
             const notifDropdown = document.getElementById("notification-dropdown");
-            const clearNotifBtn = document.getElementById("clear-notifications-btn");
-            const notifBadge = document.getElementById("notification-badge-count");
-            const notifList = document.getElementById("notification-list");
 
             if (bellBtn && notifDropdown) {
                 bellBtn.addEventListener("click", (e) => {
                     e.stopPropagation();
+                    renderNotifications();
                     notifDropdown.classList.toggle("hidden");
                 });
                 document.addEventListener("click", (e) => {
@@ -5021,27 +4904,6 @@
                     }
                 });
             }
-            if (clearNotifBtn) {
-                clearNotifBtn.addEventListener("click", () => {
-                    if (notifList) notifList.innerHTML = `<p class="text-center text-on-surface-variant text-xs py-4">No active system notifications.</p>`;
-                    if (notifBadge) notifBadge.classList.add("hidden");
-                    showToast("System notifications cleared", "info");
-                });
-            }
-
-            // Gift Card Payment Handler
-            const pmGiftCard = document.getElementById("pm-giftcard");
-            if (pmGiftCard) {
-                pmGiftCard.addEventListener("click", async () => {
-                    const totalDue = parseFloat(elements.payTotalVal.innerText.replace(/[^0-9.]/g, '')) || 0;
-                    showToast(`Gift Card GC-1001 verified ($100.00 balance). Processing sale...`, "success");
-                    state.selectedPayMethod = `Gift Card (GC-1001)`;
-                    elements.paymentAmountInput.value = totalDue.toFixed(2);
-                    elements.completeSaleBtn.disabled = false;
-                    setTimeout(() => elements.completeSaleBtn.click(), 400);
-                });
-            }
-
             // Digital receipts (WhatsApp / email) are wired in retail.js.
         }
 
@@ -6057,6 +5919,12 @@
             }
 
             function performFactoryReset() {
+                // These sales exist only on this register. Clearing them would lose them for good.
+                const waiting = unsyncedTransactions().length;
+                if (waiting) {
+                    showToast(`${waiting} sale${waiting === 1 ? " hasn't" : "s haven't"} reached the server yet. Sync first, then reset.`, "error");
+                    return;
+                }
                 localStorage.clear();
                 state.products = JSON.parse(JSON.stringify(DEFAULT_INITIAL_PRODUCTS));
                 state.customers = JSON.parse(JSON.stringify(DEFAULT_INITIAL_CUSTOMERS));

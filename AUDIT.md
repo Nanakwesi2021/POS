@@ -45,9 +45,9 @@ Status key: **Fixed** = changed and verified; **Open** = still needs work.
 
 - **O1. Two separate data models.** Fixed in round 2: the register loads its catalog, store settings and staff from the server.
 - **O2. Register-side security is advisory.** Fixed in round 2: PINs, promo codes, prices and roles are checked on the server. The register only caches a PBKDF2 hash of each PIN for offline sign-in.
-- **O3. The Tailwind Play CDN** (`cdn.tailwindcss.com`) is still loaded. It compiles CSS in the browser and has no integrity check. Build the CSS ahead of time (needs npm).
+- **O3. The Tailwind Play CDN.** Fixed in round 6: styles, fonts and icons are served from the register's own site.
 - **O4. Demo credentials.** Fixed in round 2: every seeded PIN must be changed at first sign-in.
-- **O5. The token sits in `sessionStorage`.** Add a strict Content-Security-Policy once the Tailwind CDN is gone.
+- **O5. The token sits in `sessionStorage`.** Partly fixed in round 6: a Content-Security-Policy blocks scripts from other sites. It still allows inline scripts, because the register's main script is inline in `index.html`.
 
 ## Round 2: commercial features
 
@@ -89,7 +89,63 @@ Updated after round 4. Struck items are done.
 4. ~~Customers on the server.~~ Done in round 3; this note was out of date.
 5. **Database.** Each store now has its own JSON file with a daily backup and a copy at every server start if anything changed (14 of each kept). To restore one, stop the server and copy it from `backups/<store file>/` over the store's file. That is fine for a handful of stores on one server. Past that, move to PostgreSQL and ship backups off the machine.
 6. **HTTPS and hosting.** See "Hosting several stores" below.
-7. **Tailwind build** (O3) and a Content-Security-Policy (O5). The operator console (`platform.html`) uses no CDN.
+7. ~~Tailwind build (O3) and a Content-Security-Policy (O5).~~ Done in round 6.
+
+## Round 6: deep audit, scale and MVP check (2026-12-23)
+
+The first 12 were proved with a working attack before being fixed. Tests cover them all.
+
+| # | Hole | Now |
+| --- | --- | --- |
+| 1 | A manager's two-minute approval worked as a full sign-in with their role. | Approvals only approve, work once, and only for the cashier who asked. |
+| 2 | A cashier could find a manager's PIN by trying to change their own PIN to it. | Every change-PIN attempt counts towards a lockout. |
+| 3 | Signing in as yourself reset the wrong-PIN count, so guessing never locked. | A success forgives nothing; repeat locks last longer, up to an hour. |
+| 4 | Behind a proxy, one shop's wrong PINs locked out every shop. | `OMNIPOS_TRUST_PROXY` separates callers. |
+| 5 | A cashier could create a gift card of any value "paid by card". | Card and QR need a manager; M-Pesa must be confirmed. Same for account repayments. |
+| 6 | One item could be refunded twice in one request. | Quantities are added up across the request. |
+| 7 | Goods bought on account could be refunded in cash while the debt stayed. | The unpaid part can only come off the account. |
+| 8 | A cashier could write audit entries that looked like the server's, or flood out old ones. | Marked `REGISTER`, rate-limited; old entries move to an archive file. |
+| 9 | A trade customer's phone number on the website gave anyone their prices. | Online orders use list prices. |
+| 10 | Stock webhooks could be aimed at the server's private network. | Private addresses are refused when saved and when connecting; redirects aren't followed. |
+| 11 | M-Pesa money that arrived after a cancel disappeared from the books. | Recorded as received, with an alert. |
+| 12 | One offline sale with a bad date broke every report. | Kept with the sync time and flagged. |
+
+Also fixed:
+
+- **Lost sales:** closing the "Transaction Successful" window with Escape kept the old transaction id, so the next sale was taken for a repeat and never recorded. The register now starts fresh, and the server refuses a different sale under an old id.
+- **Checkout off the screen:** the page grew with the menu, so on a short screen the Checkout button couldn't be reached.
+- Live updates used the sign-in token in the web address; they now use a one-minute ticket. Cashiers no longer receive cost prices.
+- The server won't start open to the network while a published starting PIN still works.
+- Saves reach the disk before the old file is replaced, and a failed save is retried. A factory reset is refused while sales are unsynced.
+- Removed pretend features: two maintenance buttons that did nothing, a "0 discrepancies found" check that checked nothing (now real), and made-up notifications (now real stock and sync alerts).
+
+After changing classes in the register, run `npm run build:css` and raise the cache version in `sw.js`.
+
+### Large scale: not ready
+
+Measured on this computer, one store with 1,000 products. The server does nothing else, for any store, while it saves.
+
+| Sales in the store | File | One sale before | One sale now | Gift card sale now | Memory |
+| --- | --- | --- | --- | --- | --- |
+| 1,000 | 2 MB | 28 ms | 17 ms | 45 ms | 158 MB |
+| 10,000 | 17 MB | 194 ms | 105 ms | 288 ms | 408 MB |
+| 50,000 | 58 MB | 686 ms | 348 ms | 955 ms | 645 MB |
+| 100,000 | 101 MB | 1,023 ms | 646 ms | 1,638 ms | 986 MB |
+
+Every sale rewrites the store's whole file, so it slows as history grows, and only one server process can run. The fix is a real database (PostgreSQL). Until then: a pilot with a few small shops.
+
+### MVP
+
+Checked in the register on a test store: sign-in, cash sale, refund, offline sale and sync, gift card with manager approval, alerts, and every menu screen. The rest is covered by `server/test.js`.
+
+Still missing or unproven:
+
+- KRA eTIMS invoices (needed for VAT-registered sellers in Kenya).
+- Card payments are typed in, not confirmed by a processor.
+- M-Pesa has only been tested against a stand-in, not Safaricom. The receipt printer and the assistant haven't been tried for real.
+- Report days follow UTC, so a Kenyan shop's day starts at 3 am.
+- A deposit sale can't be cancelled once its shift is closed.
+- Alert limits (100) are far too low for shillings.
 
 ## Round 4: hosting several stores, and its controls
 
@@ -117,6 +173,10 @@ Set these on the server before going beyond localhost:
 | `OMNIPOS_ALLOW_SIGNUP` | `1` to let shops create trial stores themselves. |
 | `OMNIPOS_WEBHOOK_DELAY_MS` | Batching delay for website stock webhooks (default 3000). |
 | `OMNIPOS_MPESA_BASE_URL` | Only for testing against a fake Daraja server. |
+| `OMNIPOS_TRUST_PROXY` | How many proxies sit in front (usually `1`). Without it every shop shares one sign-in limit. Leave it unset if there is no proxy. |
+| `OMNIPOS_RATE_LIMIT` | Requests a minute allowed per address (default 1200, `0` = off). Raise it if many registers share one internet address. |
+| `OMNIPOS_MAX_STREAMS` | Live-update connections allowed in total (default 2000; 100 per store). |
+| `OMNIPOS_ALLOW_LOCAL_WEBHOOKS` | `1` only in development: lets webhooks go to this machine. |
 | `ANTHROPIC_API_KEY` | For the assistant, after `npm install @anthropic-ai/sdk` in `server/`. |
 
 Each register needs the store code once (lock screen → Set store code).

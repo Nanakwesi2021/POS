@@ -103,7 +103,14 @@ const methods = {
 
     /** Records the provider's answer. Amount must match what was asked for. */
     settleIntent(intent, { success, description, amount, receipt }, source) {
-        if (intent.status !== 'pending') return intent;
+        if (intent.status === 'confirmed') {
+            // A status check confirms without a receipt number; the callback brings it later.
+            if (success && receipt && !intent.receipt) { intent.receipt = cleanText(receipt, 40); this.save(); }
+            return intent;
+        }
+        // Money that arrives after a prompt was cancelled, timed out or seemed to fail is still money.
+        const late = intent.status !== 'pending' ? intent.status : null;
+        if (late && !success) return intent;
         if (success && amount !== null && amount !== undefined && Math.round(Number(amount)) !== intent.amount) {
             intent.status = 'failed';
             intent.description = `Amount mismatch: asked ${intent.amount}, provider reported ${amount}`;
@@ -112,6 +119,9 @@ const methods = {
             intent.status = success ? 'confirmed' : 'failed';
             intent.description = cleanText(description, 200);
             if (receipt) intent.receipt = cleanText(receipt, 40);
+        }
+        if (late && intent.status === 'confirmed') {
+            this.raiseAlert('payment', `M-Pesa payment of ${intent.amount} arrived after the prompt was marked ${late}. Use it on a sale or refund the customer.`, 'SYSTEM', intent.id);
         }
         intent.settledAt = new Date().toISOString();
         intent.settledBy = source;

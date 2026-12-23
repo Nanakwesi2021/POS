@@ -73,7 +73,7 @@
 
 <script>
 "use strict";
-const API = (window.OMNIPOS_API_BASE || "http://localhost:3000").replace(/\/$/, "");
+const API = (window.OMNIPOS_API_BASE ?? (["localhost", "127.0.0.1"].includes(location.hostname) ? "http://localhost:3000" : location.origin)).replace(/\/$/, "");
 const TOKEN_KEY = "omnipos_operator_token";
 const app = document.getElementById("app");
 let data = null;

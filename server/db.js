@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { hashSecret, verifySecret, hasRole, DATA_DIR } = require('./security');
+const { hashSecret, verifySecret, hasRole, pinLookup, isCurrentLookup, DATA_DIR } = require('./security');
 const { HttpError } = require('./errors');
 const { SEED_PRODUCTS, SEED_USERS, SEED_PROMOTIONS, SEED_STORE } = require('./seed');
 
@@ -13,7 +13,8 @@ const MAX_QTY_PER_LINE = 10000;
 const MAX_AUDIT_ENTRIES = 20000;
 const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Money', 'QR', 'Gift Card', 'Store Credit', 'Loyalty Points', 'On Account'];
 // Exchange credit is only created by the exchange flow, never sent by a register.
-const REFUND_METHODS = ['Cash', 'Card', 'Mobile Money', 'QR', 'Gift Card', 'Store Credit'];
+const REFUND_METHODS = ['Cash', 'Card', 'Mobile Money', 'QR', 'Gift Card', 'Store Credit', 'On Account'];
+const MAX_OFFLINE_DAYS = 60;
 const ROLES = ['Cashier', 'Manager', 'Admin'];
 const STOCK_REASONS = ['received', 'count', 'damaged', 'theft', 'return', 'expired', 'other'];
 const GENESIS_HASH = '0'.repeat(64);
@@ -32,7 +33,7 @@ function checkPinStrength(pin) {
 }
 
 function publicUser(user) {
-    const { pinHash, passwordHash, pin, password, tokenVersion, ...safe } = user;
+    const { pinHash, pinLookup: _lookup, passwordHash, pin, password, tokenVersion, ...safe } = user;
     return safe;
 }
 
@@ -127,10 +128,13 @@ class PosDatabase {
     save() {
         this.backupDaily();
         const dir = path.dirname(this.file);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         const tmp = `${this.file}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: 'utf8', mode: 0o600 });
+        this.unsaved = true; // stays set if the disk is full, so a retried sale is written, not just remembered
+        // flush: on the disk before the old file is replaced, so a power cut can't leave an empty one.
+        fs.writeFileSync(tmp, JSON.stringify(this.data), { encoding: 'utf8', mode: 0o600, flush: true });
         fs.renameSync(tmp, this.file);
+        this.unsaved = false;
     }
 
     /** Before the first write of each day, keeps a copy of yesterday's file (last 14 days). */
@@ -227,6 +231,7 @@ class PosDatabase {
         if (!name) throw new HttpError(400, 'Product name is required');
         if (!isMoney(input.price)) throw new HttpError(400, 'Price must be a non-negative number');
         if (this.getProductBySku(sku)) throw new HttpError(409, `SKU ${sku} already exists`);
+        this.checkBarcode(input.barcode);
         const stock = Number.isInteger(input.stock) && input.stock >= 0 ? input.stock : 0;
         const product = {
             id: Math.max(0, ...this.data.products.map(p => p.id)) + 1,
@@ -255,33 +260,42 @@ class PosDatabase {
         return product;
     }
 
+    /** Scanning a code must find one product, so a barcode can't repeat or match another SKU. */
+    checkBarcode(raw, ownSku = null) {
+        const code = cleanText(raw, 40);
+        const other = code && this.data.products.find(p => p.sku !== ownSku && (p.barcode === code || p.sku.toLowerCase() === code.toLowerCase()));
+        if (other) throw new HttpError(409, `${other.name} already uses the code ${code}`);
+    }
+
     updateProduct(sku, updates, actor) {
         const product = this.getProductBySku(sku);
         if (!product) throw new HttpError(404, 'Product not found');
+        // Check everything first, so a refused change leaves nothing half done.
+        if (updates.barcode !== undefined) this.checkBarcode(updates.barcode, product.sku);
+        if (updates.price !== undefined && !isMoney(updates.price)) throw new HttpError(400, 'Price must be a non-negative number');
+        if (updates.cost !== undefined && !isMoney(updates.cost)) throw new HttpError(400, 'Cost must be a non-negative number');
+        if (updates.reorderLevel !== undefined && (!Number.isInteger(updates.reorderLevel) || updates.reorderLevel < 0)) throw new HttpError(400, 'Reorder level must be a whole number');
+        if (updates.supplierId && !this.getSupplier(updates.supplierId)) throw new HttpError(404, 'Supplier not found');
         const changes = [];
         if (updates.name !== undefined) { product.name = cleanText(updates.name, 120) || product.name; changes.push('name'); }
         if (updates.category !== undefined) { product.category = cleanText(updates.category, 60) || product.category; changes.push('category'); }
         if (updates.barcode !== undefined) { product.barcode = cleanText(updates.barcode, 40) || null; changes.push('barcode'); }
         if (updates.price !== undefined) {
-            if (!isMoney(updates.price)) throw new HttpError(400, 'Price must be a non-negative number');
             changes.push(`price ${product.price} -> ${dollars(cents(updates.price))}`);
             // Variants still at the parent's price follow it; ones priced separately keep their own.
             if (product.hasVariants) this.variantsOf(product.sku).forEach(v => { if (v.price === product.price) v.price = dollars(cents(updates.price)); });
             product.price = dollars(cents(updates.price));
         }
         if (updates.cost !== undefined) {
-            if (!isMoney(updates.cost)) throw new HttpError(400, 'Cost must be a non-negative number');
             product.cost = dollars(cents(updates.cost));
             changes.push('cost');
         }
         if (updates.reorderLevel !== undefined) {
-            if (!Number.isInteger(updates.reorderLevel) || updates.reorderLevel < 0) throw new HttpError(400, 'Reorder level must be a whole number');
             product.reorderLevel = updates.reorderLevel;
             changes.push('reorder level');
         }
         if (updates.active !== undefined) { product.active = Boolean(updates.active); changes.push(product.active ? 'reactivated' : 'archived'); }
         if (updates.supplierId !== undefined) {
-            if (updates.supplierId && !this.getSupplier(updates.supplierId)) throw new HttpError(404, 'Supplier not found');
             product.supplierId = updates.supplierId || null;
             changes.push('supplier');
         }
@@ -463,15 +477,26 @@ class PosDatabase {
             ? cleanText(providedId, 64)
             : uid('TX');
         const existing = this.data.orders.find(o => o.txId === txId);
-        if (existing) return { order: existing, alreadyProcessed: true };
+        if (existing) {
+            // A repeat has the same contents. Anything else is a different sale using an old id: say so, don't swallow it.
+            const units = list => (Array.isArray(list) ? list : []).reduce((n, i) => n + (Number(i && (i.qty ?? i.quantity ?? 1)) || 0), 0);
+            if (!online && (units(orderData.items) !== units(existing.items) || (isMoney(orderData.total) && Math.abs(cents(orderData.total) - cents(existing.total)) > 1))) {
+                throw new HttpError(409, `This transaction id already belongs to sale ${existing.receiptNo}. Start a new sale.`, { code: 'TX_REUSED' });
+            }
+            if (this.unsaved) this.save();
+            return { order: existing, alreadyProcessed: true };
+        }
 
         const registerId = online ? 'ONLINE' : (cleanText(orderData.registerId, 40) || 'REG-01');
         const shift = online ? null : this.getOpenShift(registerId);
         if (!offline && !online && !shift) throw new HttpError(409, 'Open a shift on this register before taking sales', { code: 'NO_OPEN_SHIFT' });
+        const seller = online ? null : this.getRawUser(actor);
+        if (!offline && seller && seller.branchId && shift.branchId && seller.branchId !== shift.branchId) throw new HttpError(403, `You work at ${seller.branchId}. This register is at ${shift.branchId}.`);
+        const soldAt = offline ? this.offlineSaleTime(orderData.soldAt) : null;
 
         const customer = orderData.customerId ? this.getCustomer(orderData.customerId) : null;
         if (orderData.customerId && !customer) throw new HttpError(404, 'Customer not found');
-        const quote = this.quote(orderData.items, orderData.discountCode || null, { customer });
+        const quote = this.quote(orderData.items, orderData.discountCode || null, { customer: online ? null : customer });
 
         // What the register charged. Must add up, whatever the catalog says.
         const charged = {};
@@ -529,7 +554,7 @@ class PosDatabase {
             shiftId: shift ? shift.id : null,
             cashierId: actor,
             createdAt: now,
-            soldAt: !offline ? now : (cleanText(orderData.soldAt, 40) || now),
+            soldAt: soldAt ? soldAt.at : now,
             offline,
             items: quote.lines.map(({ _unit, _cost, ...l }) => ({ ...l, cost: dollars(_cost) })),
             subtotal: dollars(charged.subtotal),
@@ -558,12 +583,30 @@ class PosDatabase {
             this.addAuditLog('FINANCIAL', `Offline sale ${order.receiptNo} charged ${order.total.toFixed(2)}; catalog price is ${dollars(quote._cents.total).toFixed(2)}`, actor, 'WARN', false);
             this.raiseAlert('price_variance', `Offline sale ${order.receiptNo} charged ${order.total.toFixed(2)} but the catalog price is ${dollars(quote._cents.total).toFixed(2)}`, actor, order.receiptNo);
         }
+        if (offline) {
+            if (soldAt.doubt) this.raiseAlert('offline_sale', `Offline sale ${order.receiptNo}: ${soldAt.doubt}`, actor, order.receiptNo);
+            if (!shift && order.payments.some(p => p.method === 'Cash')) this.raiseAlert('offline_sale', `Offline sale ${order.receiptNo} took cash but no shift was open on ${registerId}, so no drawer count includes it`, actor, order.receiptNo);
+        }
         if (charged.discount && charged.subtotal && charged.discount * 100 / charged.subtotal >= this.alertSettings().discountPercent) {
             this.raiseAlert('discount', `Sale ${order.receiptNo} had a ${Math.round(charged.discount * 100 / charged.subtotal)}% discount (${order.discount.toFixed(2)})`, actor, order.receiptNo);
         }
         this.addAuditLog('FINANCIAL', `Sale ${order.receiptNo} (${txId}) ${order.total.toFixed(2)}${order.status === 'layaway' ? `, deposit ${dollars(payments.paid).toFixed(2)}` : ''}`, actor, 'INFO', false);
         this.save();
         return { order, alreadyProcessed: false };
+    }
+
+    /**
+     * When an offline sale happened, by the register's clock. A clock that is wrong must not lose the
+     * sale or break the reports, so an impossible time becomes now and is flagged.
+     */
+    offlineSaleTime(raw) {
+        const now = new Date();
+        if (raw === undefined || raw === null || raw === '') return { at: now.toISOString(), doubt: null };
+        const t = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(raw) ? Date.parse(raw) : NaN;
+        if (Number.isNaN(t)) return { at: now.toISOString(), doubt: 'the register sent no usable time, so the time it synced was used' };
+        if (t > now.getTime() + 10 * 60 * 1000) return { at: now.toISOString(), doubt: `the register's clock was ahead (${new Date(t).toISOString().slice(0, 16)}), so the time it synced was used` };
+        const old = now.getTime() - t > MAX_OFFLINE_DAYS * 86400000;
+        return { at: new Date(t).toISOString(), doubt: old ? `it is dated more than ${MAX_OFFLINE_DAYS} days ago` : null };
     }
 
     /** Takes a further payment on a deposit (layaway) sale; completes it when fully paid. */
@@ -670,6 +713,7 @@ class PosDatabase {
                 const method = REFUND_METHODS.find(m => m.toLowerCase() === String(input.balanceMethod || 'Cash').toLowerCase());
                 if (!method) throw new HttpError(400, 'Invalid method for the money owed back');
                 const customer = order.customerId ? this.getCustomer(order.customerId) : null;
+                this.checkRefundRoute(original, method, leftover);
                 this.returnFunds(method, leftover, customer, input.reference, refund.refundNo, actor);
                 refund.paidBack = { method, amount: dollars(leftover) };
             }
@@ -709,9 +753,8 @@ class PosDatabase {
     }
 
     getOrders({ from, to, limit = 200 } = {}) {
-        return this.data.orders
-            .filter(o => (!from || o.soldAt.slice(0, 10) >= from) && (!to || o.soldAt.slice(0, 10) <= to))
-            .slice(0, Math.min(Number(limit) || 200, 1000));
+        const list = this.data.orders.filter(o => (!from || o.soldAt.slice(0, 10) >= from) && (!to || o.soldAt.slice(0, 10) <= to));
+        return list.slice(0, Math.max(1, Math.min(Number(limit) || 200, 1000)));
     }
 
     findOrder(idOrReceipt) {
@@ -735,7 +778,7 @@ class PosDatabase {
         const method = exchange ? 'Exchange' : REFUND_METHODS.find(m => m.toLowerCase() === String(input.method || 'Cash').toLowerCase());
         if (!method) throw new HttpError(400, `Refund method must be one of: ${REFUND_METHODS.join(', ')}`);
         const customer = order.customerId ? this.getCustomer(order.customerId) : null;
-        if (method === 'Store Credit' && !customer) throw new HttpError(400, 'Store credit needs a customer on the sale');
+        if (['Store Credit', 'On Account'].includes(method) && !customer) throw new HttpError(400, `${method === 'On Account' ? 'An account refund' : 'Store credit'} needs a customer on the sale`);
         if (method === 'Gift Card' && !cleanText(input.reference, 64)) throw new HttpError(400, 'Enter the gift card to refund to');
         if (!Array.isArray(input.lines) || input.lines.length === 0) throw new HttpError(400, 'Choose at least one item to refund');
 
@@ -747,12 +790,15 @@ class PosDatabase {
 
         let refundSubtotal = 0;
         const lines = input.lines.map(req => {
-            const sold = order.items.find(i => i.sku === String(req.sku || '').toUpperCase());
-            if (!sold) throw new HttpError(400, `Item ${cleanText(req.sku, 40)} is not on this sale`);
+            const sold = order.items.find(i => i.sku === String((req && req.sku) || '').toUpperCase());
+            if (!sold) throw new HttpError(400, `Item ${cleanText(req && req.sku, 40)} is not on this sale`);
             const qty = req.qty;
-            const remaining = sold.qty - (already[sold.sku] || 0);
+            // The same item can be on several lines of the sale, or listed twice in this request.
+            const soldQty = order.items.reduce((n, i) => n + (i.sku === sold.sku ? i.qty : 0), 0);
+            const remaining = soldQty - (already[sold.sku] || 0);
             if (!Number.isInteger(qty) || qty < 1) throw new HttpError(400, 'Refund quantity must be a positive whole number');
             if (qty > remaining) throw new HttpError(409, `Only ${remaining} of ${sold.sku} can still be refunded`);
+            already[sold.sku] = (already[sold.sku] || 0) + qty;
             refundSubtotal += cents(sold.price) * qty;
             return { sku: sold.sku, name: sold.name, price: sold.price, qty, restock: input.restock !== false };
         });
@@ -766,6 +812,7 @@ class PosDatabase {
         const refundable = cents(order.total) - alreadyRefunded;
         const finalAmount = Math.min(amount, refundable);
         if (finalAmount <= 0) throw new HttpError(409, 'Nothing left to refund on this sale');
+        if (!exchange) this.checkRefundRoute(order, method, finalAmount);
 
         lines.forEach(line => {
             if (!line.restock) return;
@@ -806,6 +853,24 @@ class PosDatabase {
         }
         this.save();
         return { refund, order };
+    }
+
+    /**
+     * What was bought on account was never paid for, so it comes off the account rather than out of
+     * the drawer; and no more can come off the account than was put on it by this sale.
+     */
+    checkRefundRoute(order, method, amountCents) {
+        const sum = (list, f) => list.reduce((s, x) => s + cents(f(x)), 0);
+        const onAccount = sum(order.payments.filter(p => p.method === 'On Account'), p => p.amount);
+        if (!onAccount && method !== 'On Account') return;
+        const refunds = this.data.refunds.filter(r => r.orderId === order.id);
+        const toAccount = sum(refunds, r => (r.method === 'On Account' ? r.amount : (r.paidBack && r.paidBack.method === 'On Account' ? r.paidBack.amount : 0)));
+        const elsewhere = sum(refunds, r => (r.method === 'Exchange' ? (r.paidBack && r.paidBack.method !== 'On Account' ? r.paidBack.amount : 0) : (r.method === 'On Account' ? 0 : r.amount)));
+        const left = method === 'On Account' ? onAccount - toAccount : cents(order.total) - onAccount - elsewhere;
+        if (amountCents <= left + 1) return;
+        throw new HttpError(409, method === 'On Account'
+            ? `Only ${dollars(Math.max(0, left)).toFixed(2)} of this sale is on the customer's account`
+            : `This sale was bought on account. ${left > 0 ? `Up to ${dollars(left).toFixed(2)} can be paid back; refund the rest` : 'Refund it'} to the customer's account.`, { code: 'REFUND_TO_ACCOUNT' });
     }
 
     /** Plain-text receipt for WhatsApp, SMS or email. */
@@ -996,7 +1061,7 @@ class PosDatabase {
 
     salesSummary({ from, to, branchId = null }) {
         const inBranch = o => !branchId || (o.branchId || 'MAIN') === branchId;
-        const all = this.getOrders({ from, to, limit: 1e9 }).filter(inBranch);
+        const all = this.data.orders.filter(o => (!from || o.soldAt.slice(0, 10) >= from) && (!to || o.soldAt.slice(0, 10) <= to) && inBranch(o));
         const orders = all.filter(o => !['voided', 'cancelled'].includes(o.status));
         const branchOf = Object.fromEntries(this.data.orders.map(o => [o.receiptNo, o.branchId || 'MAIN']));
         const refunds = this.getRefunds({ from, to }).filter(r => !branchId || branchOf[r.receiptNo] === branchId);
@@ -1067,13 +1132,34 @@ class PosDatabase {
     }
 
     pinInUse(pin, exceptId) {
-        return this.data.users.some(u => u.id !== exceptId && u.status === 'Active' && verifySecret(pin, u.pinHash));
+        const key = pinLookup(pin, this.pinSalt());
+        return this.data.users.some(u => u.id !== exceptId && u.status === 'Active' && this.pinMatches(u, pin, key));
+    }
+
+    /** Per-store, so the same PIN looks different in two stores. */
+    pinSalt() {
+        if (!this.data.pinSalt) this.data.pinSalt = crypto.randomBytes(16).toString('hex');
+        return this.data.pinSalt;
+    }
+
+    /** Slow check only for people the quick lookup points at, or who have no lookup yet. */
+    pinMatches(user, pin, key) {
+        if (isCurrentLookup(user.pinLookup) && user.pinLookup !== key) return false;
+        return verifySecret(pin, user.pinHash);
+    }
+
+    setPin(user, pin) {
+        user.pinHash = hashSecret(pin);
+        user.pinLookup = pinLookup(pin, this.pinSalt());
     }
 
     verifyPin(pin) {
         const value = String(pin ?? '').trim();
         if (!/^\d{4,8}$/.test(value)) return null;
-        return this.data.users.find(u => u.status === 'Active' && verifySecret(value, u.pinHash)) || null;
+        const key = pinLookup(value, this.pinSalt());
+        const user = this.data.users.find(u => u.status === 'Active' && this.pinMatches(u, value, key)) || null;
+        if (user && user.pinLookup !== key) user.pinLookup = key; // saved with the sign-in's audit entry
+        return user;
     }
 
     verifyPassword(email, password) {
@@ -1096,8 +1182,9 @@ class PosDatabase {
         const user = {
             id: `EMP-${nextNum}`, name, email, role, status: 'Active',
             branchId: input.branchId ? this.branchFor(input.branchId, { strict: true }) : null,
-            pinHash: hashSecret(pin), mustChangePin: true, tokenVersion: 0, createdAt: new Date().toISOString()
+            pinHash: '', mustChangePin: true, tokenVersion: 0, createdAt: new Date().toISOString()
         };
+        this.setPin(user, pin);
         this.data.users.push(user);
         this.addAuditLog('SECURITY', `Staff created: ${name} (${user.id}, ${role})`, actor, 'INFO', false);
         this.save();
@@ -1113,7 +1200,13 @@ class PosDatabase {
         if (losesAdmin && activeAdmins.length <= 1) throw new HttpError(409, 'At least one active Admin is required');
         const changes = [];
         if (updates.name !== undefined) { user.name = cleanText(updates.name, 80) || user.name; changes.push('name'); }
-        if (updates.email !== undefined) { user.email = cleanText(updates.email, 120).toLowerCase(); changes.push('email'); }
+        if (updates.email !== undefined) {
+            const email = cleanText(updates.email, 120).toLowerCase();
+            if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, 'Email is not valid');
+            if (email && this.data.users.some(u => u.id !== id && (u.email || '').toLowerCase() === email)) throw new HttpError(409, 'Email already in use');
+            user.email = email;
+            changes.push('email');
+        }
         if (updates.branchId !== undefined) {
             // null = can work at any branch.
             user.branchId = updates.branchId ? this.branchFor(updates.branchId, { strict: true }) : null;
@@ -1130,7 +1223,11 @@ class PosDatabase {
             if (!['Active', 'Inactive'].includes(updates.status)) throw new HttpError(400, 'Invalid status');
             if (id === actor && updates.status !== 'Active') throw new HttpError(409, 'You cannot deactivate yourself');
             if (updates.status === 'Active' && user.status !== 'Active') {
-                // Reactivating must not create two active staff sharing a PIN, so require a new one.
+                // Someone else may have taken this PIN meanwhile, and two people sharing one would sign in
+                // as each other. If that can't be ruled out, the PIN stops working until an admin resets it.
+                const taken = !isCurrentLookup(user.pinLookup)
+                    || this.data.users.some(u => u.id !== id && u.status === 'Active' && (!isCurrentLookup(u.pinLookup) || u.pinLookup === user.pinLookup));
+                if (taken) { user.pinHash = ''; user.pinLookup = null; changes.push('needs a new PIN'); }
                 user.mustChangePin = true;
             }
             changes.push(`status ${user.status} -> ${updates.status}`);
@@ -1148,7 +1245,7 @@ class PosDatabase {
         const pin = String(newPin ?? '');
         checkPinStrength(pin);
         if (this.pinInUse(pin, id)) throw new HttpError(409, 'That PIN is already used by someone else');
-        user.pinHash = hashSecret(pin);
+        this.setPin(user, pin);
         user.mustChangePin = true;
         user.tokenVersion++;
         this.addAuditLog('SECURITY', `PIN reset for ${user.name} (${id})`, actor, 'WARN', false);
@@ -1164,7 +1261,7 @@ class PosDatabase {
         if (pin === String(currentPin)) throw new HttpError(400, 'Choose a different PIN');
         checkPinStrength(pin);
         if (this.pinInUse(pin, id)) throw new HttpError(409, 'That PIN is not available. Choose another.');
-        user.pinHash = hashSecret(pin);
+        this.setPin(user, pin);
         user.mustChangePin = false;
         user.tokenVersion++;
         this.addAuditLog('SECURITY', `${user.name} changed their PIN`, id, 'INFO', false);
@@ -1203,9 +1300,17 @@ class PosDatabase {
         };
         entry.hash = hashAuditEntry(entry);
         this.data.auditLogs.unshift(entry);
-        if (this.data.auditLogs.length > MAX_AUDIT_ENTRIES) this.data.auditLogs.length = MAX_AUDIT_ENTRIES;
+        if (this.data.auditLogs.length > MAX_AUDIT_ENTRIES + 500) this.archiveAudit();
         if (persist) this.save();
         return entry;
+    }
+
+    /** Moves the oldest entries to a file that is only ever added to, so filling the log can't erase it. */
+    archiveAudit() {
+        const old = this.data.auditLogs.slice(MAX_AUDIT_ENTRIES).reverse();
+        const file = this.file.replace(/\.json$/, '') + '.audit-archive.jsonl';
+        fs.appendFileSync(file, old.map(e => JSON.stringify(e)).join('\n') + '\n', { mode: 0o600 });
+        this.data.auditLogs.length = MAX_AUDIT_ENTRIES;
     }
 
     getAuditLogs(limit = 500) {
@@ -1236,4 +1341,4 @@ require('./modules/pricing').install(PosDatabase.prototype);
 require('./modules/payments').install(PosDatabase.prototype);
 require('./modules/online').install(PosDatabase.prototype);
 
-module.exports = { PosDatabase, REFUND_METHODS, PAYMENT_METHODS, STOCK_REASONS };
+module.exports = { PosDatabase, publicUser, REFUND_METHODS, PAYMENT_METHODS, STOCK_REASONS };

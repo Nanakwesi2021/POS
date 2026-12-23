@@ -10,6 +10,7 @@ const { DATA_DIR, hashSecret, verifySecret } = require('./security');
 const { HttpError } = require('./errors');
 const { PosDatabase } = require('./db');
 const { cleanText, today, addDays } = require('./util');
+const { SEED_USERS } = require('./seed');
 
 const PLATFORM_FILE = path.join(DATA_DIR, 'platform.json');
 const LEGACY_FILE = process.env.OMNIPOS_DB_FILE || path.join(DATA_DIR, 'pos_database.json');
@@ -26,18 +27,24 @@ const PLANS = {
 };
 
 let platform = null;
+let platformStamp = 0; // when platform.json was last read or written here
+const stampOf = () => fs.statSync(PLATFORM_FILE).mtimeMs;
 const open = new Map(); // store id -> PosDatabase
 
 function savePlatform() {
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
     const tmp = `${PLATFORM_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(platform, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(platform, null, 2), { encoding: 'utf8', mode: 0o600, flush: true });
     fs.renameSync(tmp, PLATFORM_FILE);
+    platformStamp = stampOf();
 }
 
 function load() {
-    if (platform) return platform;
+    // manage.js may add an operator while the server runs: pick that up instead of overwriting it.
+    // If the file has gone missing, what is in memory is the only copy: keep it.
+    if (platform && (!fs.existsSync(PLATFORM_FILE) || stampOf() === platformStamp)) return platform;
     if (fs.existsSync(PLATFORM_FILE)) {
+        platformStamp = stampOf();
         platform = JSON.parse(fs.readFileSync(PLATFORM_FILE, 'utf8'));
         return platform;
     }
@@ -147,6 +154,7 @@ function createStore(input, by) {
     const code = input.code ? String(input.code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) : newCode(name);
     if (code.length < 3) throw new HttpError(400, 'Store code must be 3 to 12 letters or digits');
     if (findByCode(code)) throw new HttpError(409, 'That store code is taken');
+    if (input.paidUntil && !/^\d{4}-\d{2}-\d{2}$/.test(input.paidUntil)) throw new HttpError(400, 'Paid-until must be YYYY-MM-DD');
     const trial = input.trial !== false;
     platform.counters.store += 1;
     const id = `st${String(platform.counters.store).padStart(5, '0')}${crypto.randomBytes(3).toString('hex')}`;
@@ -295,6 +303,11 @@ function backupAll() {
     return result;
 }
 
+/** Stores where someone still has a PIN from seed.js, which anyone can read in the source code. */
+function storesWithDefaultPins() {
+    return listStores().filter(s => storeDb(s).data.users.some(u => u.mustChangePin && u.status === 'Active' && SEED_USERS.some(d => verifySecret(d.pin, u.pinHash)))).map(s => s.code);
+}
+
 /** For tests: forget cached state so a fresh data directory is read. */
 function reset() {
     platform = null;
@@ -303,5 +316,5 @@ function reset() {
 
 module.exports = {
     PLANS, STATUSES, GRACE_DAYS, load, listStores, getStore, findByCode, storeDb, resolveForSignIn, assertCanTrade,
-    billingState, publicStore, createStore, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, backupAll, reset
+    billingState, publicStore, createStore, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, backupAll, storesWithDefaultPins, reset
 };

@@ -2,7 +2,7 @@
 
 This compares the commercial POS checklist with what OmniPOS does. Status:
 **Have** = built and tested, **Partial** = some of it, **Missing** = not built.
-Round 3 built the customer, gift card, purchasing and back-office features. Round 4 (below each table) added multi-store hosting, branches, variants, M-Pesa, the online store API, the assistant and receipt printing. Round 5 added the setup screens for sizes and colours, bundles, price breaks and customer groups. `server/test.js`: 60/60 pass.
+Round 3 built the customer, gift card, purchasing and back-office features. Round 4 (below each table) added multi-store hosting, branches, variants, M-Pesa, the online store API, the assistant and receipt printing. Round 5 added the setup screens for sizes and colours, bundles, price breaks and customer groups. Round 6 was a security audit with speed and MVP checks (see `AUDIT.md`). `server/test.js`: 77/77 pass.
 
 ## Core POS
 

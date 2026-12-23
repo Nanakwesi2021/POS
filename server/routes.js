@@ -1,10 +1,28 @@
-const { issueToken, verifyToken, hasRole, recordFailure, recordSuccess } = require('./security');
-const { bearerToken } = require('./http-utils');
+const crypto = require('crypto');
+const { issueToken, hasRole, recordFailure, isLocked, clientKey, withinRate, useApproval } = require('./security');
 const stores = require('./stores');
+const { publicUser } = require('./db');
 const { sendJson, sendError, requireAuth, requireOperator } = require('./http-utils');
 const { HttpError } = require('./errors');
+const { cleanText } = require('./util');
 
 const { APPROVAL_TTL_MS, MAX_BATCH, dateRange, throttle, approver } = require('./route-helpers');
+const { sendWebhook } = require('./webhook');
+
+const STREAM_TICKET_MS = 60 * 1000;
+const MAX_STORE_FAILURES = 50;
+const knownClients = new Set(); // "store id|address" that staff have signed in from
+
+/** What a register may see of the catalog: cashiers don't get cost prices or suppliers. */
+function catalogFor(products, role) {
+    return hasRole(role, 'Manager') ? products : products.map(({ cost, supplierId, ...p }) => p);
+}
+
+/** Transaction ids a register may use. The others belong to receipts, exchanges and web orders. */
+function checkTxId(tx) {
+    const id = tx && (tx.txId ?? tx.txNumber);
+    if (id && /^(R|RF|ORD|EXC|WEB)-/i.test(String(id).trim())) throw new HttpError(400, 'That transaction id is reserved');
+}
 
 function broadcastCatalog(ctx) {
     ctx.broadcast('CATALOG_UPDATED', { products: ctx.db.getProducts() });
@@ -16,6 +34,7 @@ const routes = [
     ['POST', /^\/api\/v1\/auth\/login$/, 'public', ctx => {
         const key = throttle(ctx.req, 'login');
         const { pin, email, password, storeCode } = ctx.body;
+        const client = clientKey(ctx.req);
         let store;
         try {
             store = stores.resolveForSignIn(storeCode);
@@ -23,51 +42,64 @@ const routes = [
             if (err.status === 404) recordFailure(key); // guessing store codes counts as a failed attempt
             throw err;
         }
+        // Guesses spread over many addresses still add up against one store. Addresses its staff
+        // have signed in from before keep working, so an attacker can't shut the shop.
+        const storeKey = `login-store:${store.id}`;
+        const known = `${store.id}|${client}`;
+        if (isLocked(storeKey) && !knownClients.has(known)) throw new HttpError(429, 'Too many failed attempts. Try again in a few minutes.');
         const db = stores.storeDb(store);
         const user = pin ? db.verifyPin(pin) : (email ? db.verifyPassword(email, password) : null);
         if (!user) {
             recordFailure(key);
+            if (!knownClients.has(known) && recordFailure(storeKey, MAX_STORE_FAILURES)) {
+                db.raiseAlert('security', 'Many wrong PINs from unfamiliar places. New devices can\'t sign in for a few minutes.', 'SYSTEM', null);
+            }
             db.addAuditLog('SECURITY', 'Failed sign-in attempt', 'UNKNOWN', 'WARN');
             throw new HttpError(401, 'Invalid credentials');
         }
         stores.assertCanTrade(store);
-        recordSuccess(key);
+        if (knownClients.size > 20000) knownClients.clear();
+        knownClients.add(known);
         db.addAuditLog('SECURITY', `Signed in: ${user.name} (${user.role})`, user.id);
-        const { pinHash, passwordHash, tokenVersion, ...safe } = user;
-        return { user: safe, token: issueToken(user, undefined, { storeId: store.id }), mustChangePin: Boolean(user.mustChangePin), store: stores.publicStore(store) };
+        return { user: publicUser(user), token: issueToken(user, undefined, { storeId: store.id }), mustChangePin: Boolean(user.mustChangePin), store: stores.publicStore(store) };
     }],
 
-    ['POST', /^\/api\/v1\/auth\/verify-pin$/, 'public', ctx => {
-        const key = throttle(ctx.req, 'pin');
+    ['POST', /^\/api\/v1\/auth\/verify-pin$/, null, ctx => {
+        const key = throttle(ctx.req, `pin:${ctx.auth.store.id}:${ctx.auth.sub}`);
         const requiredRole = ctx.body.requiredRole === 'Administrator' ? 'Admin' : (ctx.body.requiredRole || 'Manager');
         const label = String(ctx.body.actionLabel || 'Privileged action').slice(0, 120);
-        // Approvals happen at a signed-in register, so the store comes from the cashier's token.
-        const claims = verifyToken(bearerToken(ctx.req));
-        const store = claims && claims.scope === 'store' && claims.sid ? stores.getStore(claims.sid) : stores.resolveForSignIn(ctx.body.storeCode);
-        if (!store) throw new HttpError(401, 'Sign in again', { code: 'AUTH_REQUIRED' });
-        stores.assertCanTrade(store);
-        const db = stores.storeDb(store);
+        const { store, db } = ctx.auth;
         const user = ctx.body.pin ? db.verifyPin(ctx.body.pin) : null;
         if (!user || user.mustChangePin || !hasRole(user.role, requiredRole)) {
             recordFailure(key);
             db.addAuditLog('SECURITY', `Refused supervisor PIN for ${label}`, 'UNKNOWN', 'WARN');
             throw new HttpError(403, `${requiredRole} PIN required`);
         }
-        recordSuccess(key);
         db.addAuditLog('SECURITY', `Supervisor approval by ${user.name} (${user.role}) for ${label}`, user.id);
-        const { pinHash, passwordHash, tokenVersion, ...safe } = user;
-        return { authorizedBy: safe, approvalToken: issueToken(user, APPROVAL_TTL_MS, { storeId: store.id }), expiresInSeconds: APPROVAL_TTL_MS / 1000 };
+        return { authorizedBy: publicUser(user), approvalToken: issueToken(user, APPROVAL_TTL_MS, { storeId: store.id, scope: 'approval', extra: { for: ctx.auth.sub, jti: crypto.randomUUID() } }), expiresInSeconds: APPROVAL_TTL_MS / 1000 };
     }],
 
     ['GET', /^\/api\/v1\/auth\/me$/, { role: null, allowPinChange: true }, ctx => {
-        const { pinHash, passwordHash, tokenVersion, ...safe } = ctx.auth.user;
-        return { user: safe, store: stores.publicStore(ctx.auth.store) };
+        return { user: publicUser(ctx.auth.user), store: stores.publicStore(ctx.auth.store) };
     }],
 
     ['POST', /^\/api\/v1\/auth\/change-pin$/, { role: null, allowPinChange: true }, ctx => {
-        const user = ctx.db.changeOwnPin(ctx.auth.sub, ctx.body.currentPin, ctx.body.newPin);
-        const { pinHash, passwordHash, tokenVersion, ...safe } = user;
-        return { user: safe, token: issueToken(user, undefined, { storeId: ctx.auth.store.id }) };
+        // PINs are unique, so "not available" and "changed" both say something about other people's
+        // PINs. Every try counts, except ones refused before anyone else's PIN is looked at.
+        const key = `change-pin:${ctx.auth.store.id}:${ctx.auth.sub}`;
+        if (isLocked(key)) throw new HttpError(429, 'Too many PIN changes. Try again in a few minutes.');
+        const count = () => {
+            if (recordFailure(key)) { ctx.db.raiseAlert('security', `${ctx.auth.user.name} tried to change their PIN many times`, ctx.auth.sub, null); ctx.db.save(); }
+        };
+        let user;
+        try {
+            user = ctx.db.changeOwnPin(ctx.auth.sub, ctx.body.currentPin, ctx.body.newPin);
+        } catch (err) {
+            if (err.status !== 400) count();
+            throw err;
+        }
+        count();
+        return { user: publicUser(user), token: issueToken(user, undefined, { storeId: ctx.auth.store.id }) };
     }],
 
     ['POST', /^\/api\/v1\/auth\/logout$/, { role: null, allowPinChange: true }, ctx => {
@@ -91,14 +123,14 @@ const routes = [
 
     // ---------------------------------------------------------------- catalog
     ['GET', /^\/api\/v1\/products$/, null, ctx => ({
-        products: ctx.db.getProducts({ includeInactive: ctx.url.searchParams.get('all') === '1' && hasRole(ctx.auth.role, 'Manager') })
+        products: catalogFor(ctx.db.getProducts({ includeInactive: ctx.url.searchParams.get('all') === '1' && hasRole(ctx.auth.role, 'Manager') }), ctx.auth.role)
     })],
     ['GET', /^\/api\/v1\/products\/sku\/([^/]+)$/, null, (ctx, raw) => {
         let sku;
         try { sku = decodeURIComponent(raw); } catch { throw new HttpError(400, 'Malformed SKU'); }
         const product = ctx.db.getProductBySku(sku);
         if (!product) throw new HttpError(404, 'Product not found');
-        return { product };
+        return { product: catalogFor([product], ctx.auth.role)[0] };
     }],
     ['POST', /^\/api\/v1\/products$/, 'Manager', ctx => {
         const product = ctx.db.createProduct(ctx.body, ctx.auth.sub);
@@ -160,6 +192,7 @@ const routes = [
     }],
     ['GET', /^\/api\/v1\/orders$/, 'Manager', ctx => ({ orders: ctx.db.getOrders({ ...dateRange(ctx.url), limit: ctx.url.searchParams.get('limit') }) })],
     ['POST', /^\/api\/v1\/orders$/, null, ctx => {
+        checkTxId(ctx.body);
         const result = ctx.db.createOrder(ctx.body, ctx.auth.sub, { offline: false });
         if (!result.alreadyProcessed) ctx.broadcast('INVENTORY_UPDATED', { products: ctx.db.getProducts() });
         return { status: result.alreadyProcessed ? 200 : 201, order: result.order, idempotentReplay: result.alreadyProcessed };
@@ -189,6 +222,7 @@ const routes = [
         const results = [];
         transactions.forEach((tx, index) => {
             try {
+                checkTxId(tx);
                 const r = ctx.db.createOrder(tx, ctx.auth.sub, { offline: true });
                 if (r.alreadyProcessed) skippedCount++; else processedCount++;
                 results.push({ txId: r.order.txId, receiptNo: r.order.receiptNo, flagged: r.order.flagged });
@@ -199,9 +233,9 @@ const routes = [
         });
         ctx.db.addAuditLog('DATA', `Offline sync: ${processedCount} new, ${skippedCount} duplicates, ${rejected.length} rejected`, ctx.auth.sub);
         if (processedCount) ctx.broadcast('INVENTORY_UPDATED', { products: ctx.db.getProducts() });
-        return { processedCount, skippedCount, rejected, results, products: ctx.db.getProducts() };
+        return { processedCount, skippedCount, rejected, results, products: catalogFor(ctx.db.getProducts(), ctx.auth.role) };
     }],
-    ['GET', /^\/api\/v1\/sync\/status$/, null, ctx => ({ status: 'ONLINE', orderCount: ctx.db.getOrders({ limit: 1e9 }).length, productCount: ctx.db.getProducts().length })],
+    ['GET', /^\/api\/v1\/sync\/status$/, null, ctx => ({ status: 'ONLINE', orderCount: ctx.db.data.orders.length, productCount: ctx.db.getProducts().length })],
 
     // ---------------------------------------------------------------- shifts
     ['GET', /^\/api\/v1\/shifts\/current$/, null, ctx => {
@@ -227,9 +261,18 @@ const routes = [
     ['GET', /^\/api\/v1\/audit\/verify$/, 'Manager', ctx => ({ integrity: ctx.db.verifyAuditChain() })],
     ['POST', /^\/api\/v1\/audit$/, null, ctx => {
         if (!ctx.body.action) throw new HttpError(400, 'Action description required');
+        // Notes a register sends are marked as such, so they can't pass for the server's own entries.
+        if (!withinRate(`audit:${ctx.auth.store.id}:${ctx.auth.sub}`, 60)) throw new HttpError(429, 'Too many log entries. Try again in a minute.');
         const level = ['INFO', 'WARN', 'ERROR'].includes(ctx.body.severity) ? ctx.body.severity : 'INFO';
-        return { status: 201, entry: ctx.db.addAuditLog(ctx.body.category || 'GENERAL', ctx.body.action, ctx.auth.sub, level) };
-    }]
+        const said = cleanText(ctx.body.category, 20) || 'GENERAL';
+        return { status: 201, entry: ctx.db.addAuditLog('REGISTER', `[${said}] ${ctx.body.action}`, ctx.auth.sub, level) };
+    }],
+
+    // A one-minute ticket for the live-update stream. EventSource can only put it in the address,
+    // where logs may keep it, so it opens the stream and nothing else.
+    ['POST', /^\/api\/v1\/events\/ticket$/, null, ctx => ({
+        ticket: issueToken(ctx.auth.user, STREAM_TICKET_MS, { storeId: ctx.auth.store.id, scope: 'stream' })
+    })]
 ];
 
 routes.push(...require('./routes-more'));
@@ -244,8 +287,7 @@ function queueStockWebhook(store, db) {
         webhookTimers.delete(store.id);
         const hook = db.stockWebhook();
         if (!hook) return;
-        fetch(hook.url, { method: 'POST', body: hook.body, signal: AbortSignal.timeout(10000),
-            headers: { 'Content-Type': 'application/json', 'X-OmniPOS-Signature': `sha256=${hook.signature}` } })
+        sendWebhook(hook.url, hook.body, { 'Content-Type': 'application/json', 'X-OmniPOS-Signature': `sha256=${hook.signature}` })
             .catch(() => db.addAuditLog('SYSTEM', `Stock webhook to ${hook.url} failed`, 'SYSTEM', 'WARN'));
     }, Number(process.env.OMNIPOS_WEBHOOK_DELAY_MS ?? 3000)));
 }
@@ -295,6 +337,7 @@ function dispatch(ctx) {
         const respond = result => {
             if (result === undefined || ctx.res.headersSent) return;
             const { status = 200, ...payload } = result;
+            if (ctx.approval && status < 400) useApproval(ctx.approval.id, ctx.approval.exp);
             sendJson(ctx.res, status, { success: true, ...payload });
         };
         const result = handler(ctx, ...match.slice(1));
@@ -309,4 +352,4 @@ function dispatch(ctx) {
     return false;
 }
 
-module.exports = { dispatch };
+module.exports = { dispatch, catalogFor };

@@ -8,6 +8,7 @@ const mpesa = require('./providers/mpesa');
 const { HttpError } = require('./errors');
 const { dateRange, approver } = require('./route-helpers');
 const { cleanText } = require('./util');
+const { withinRate } = require('./security');
 const assistant = require('./assistant');
 
 const publicUrl = () => (process.env.OMNIPOS_PUBLIC_URL || '').replace(/\/$/, '');
@@ -22,6 +23,7 @@ function mpesaConfig(db) {
 async function refreshIntent(db, intent) {
     if (intent.status !== 'pending' || !intent.checkoutRequestId) return intent;
     const answer = await mpesa.stkQuery(mpesaConfig(db), intent.checkoutRequestId);
+    intent = db.getIntent(intent.id) || intent; // records can be replaced while we wait
     if (answer.done) db.settleIntent(intent, { success: answer.success, description: answer.description, amount: intent.amount, receipt: null }, 'status check');
     return intent;
 }
@@ -38,16 +40,21 @@ module.exports = [
     ['POST', /^\/api\/v1\/payments\/mpesa$/, null, async ctx => {
         const cfg = mpesaConfig(ctx.db);
         const phone = mpesa.normalisePhone(ctx.body.phone);
-        const intent = ctx.db.createIntent({ amount: ctx.body.amount, phone, registerId: ctx.body.registerId, reference: ctx.body.reference }, ctx.auth.sub);
+        // Each request makes a phone ring, so it can't be used to pester people.
+        if (!withinRate(`stk:${ctx.auth.store.id}:${ctx.auth.sub}`, 10) || !withinRate(`stk-phone:${phone}`, 4)) {
+            throw new HttpError(429, 'Too many M-Pesa prompts. Wait a minute and try again.');
+        }
+        let intent = ctx.db.createIntent({ amount: ctx.body.amount, phone, registerId: ctx.body.registerId, reference: ctx.body.reference }, ctx.auth.sub);
         const callbackUrl = `${publicUrl() || 'http://localhost:3000'}/api/v1/payments/mpesa/callback/${ctx.auth.store.id}/${intent.id}/${intent.callbackToken}`;
         try {
             const sent = await mpesa.stkPush(cfg, { amount: intent.amount, phone, reference: ctx.auth.store.code, description: 'Payment', callbackUrl });
+            intent = ctx.db.getIntent(intent.id) || intent;
             intent.checkoutRequestId = sent.checkoutRequestId;
             intent.merchantRequestId = sent.merchantRequestId;
             ctx.db.save();
         } catch (err) {
-            intent.status = 'failed';
-            intent.description = err.message;
+            intent = ctx.db.getIntent(intent.id) || intent;
+            if (intent.status === 'pending') { intent.status = 'failed'; intent.description = err.message; }
             ctx.db.save();
             throw err;
         }
@@ -77,7 +84,8 @@ module.exports = [
         const intent = db.getIntent(intentId);
         if (!intent || !crypto.timingSafeEqual(Buffer.from(intent.callbackToken), Buffer.from(token))) return ack;
         const result = mpesa.parseCallback(ctx.body);
-        if (!result || result.checkoutRequestId !== intent.checkoutRequestId) return ack;
+        // No request id on record means the prompt's reply never reached us; the secret address still proves which one it is.
+        if (!result || (intent.checkoutRequestId && result.checkoutRequestId !== intent.checkoutRequestId)) return ack;
         db.settleIntent(intent, result, 'M-Pesa callback');
         return ack;
     }],
@@ -107,6 +115,8 @@ module.exports = [
     // ---------------------------------------------------------------- AI assistant (Manager)
     ['POST', /^\/api\/v1\/assistant$/, 'Manager', async ctx => {
         const branchId = ctx.body.branchId ? ctx.db.branchFor(ctx.body.branchId, { strict: true }) : null;
+        // Each question costs the host money.
+        if (!withinRate(`assistant:${ctx.auth.store.id}`, 30, 60 * 60 * 1000)) throw new HttpError(429, 'The assistant has answered 30 questions this hour. Try again later.');
         const result = await assistant.ask(ctx.db, ctx.body.question, { branchId });
         ctx.db.addAuditLog('GENERAL', `Asked the assistant: ${cleanText(ctx.body.question, 120)}`, ctx.auth.sub, 'INFO');
         return result;
