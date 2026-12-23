@@ -1,0 +1,145 @@
+# OmniPOS audit — 2026-12-11
+
+Scope: `server/` (Node backend), `hybrid_cloud_pos_system/index.html` (register app), `sw.js`.
+Status key: **Fixed** = changed and verified; **Open** = still needs work.
+
+## Critical
+
+| # | Finding | Status |
+|---|---------|--------|
+| C1 | **No authentication on any API route.** Anyone who could reach port 3000 could create orders, rewrite prices and stock (`PUT /products/bulk`), read every order, list staff, and write fake audit entries. | **Fixed.** Every route except `/health` and login needs a signed token. Bulk edits and order history need Manager; the staff list needs Admin. |
+| C2 | **Forgeable tokens.** The "JWT" was unsigned base64 JSON, so anyone could mint an Admin token. | **Fixed.** HMAC-SHA256 signed tokens with a 12-hour expiry. The secret comes from `OMNIPOS_TOKEN_SECRET` or a generated `server/data/.token-secret`. |
+| C3 | **Plaintext PINs and passwords** in `pos_database.json`, and that file was **committed to git**. | **Fixed.** Credentials are hashed with scrypt; old files are migrated automatically on load. The file is no longer tracked (`server/data/` is ignored). It is still in git history, so treat the demo PINs as public. |
+| C4 | **Hard-coded master PIN "1234"** in the register: it unlocked Admin in the role switcher and supervisor override, even after the terminal PIN was changed. | **Fixed.** Removed. Only an active staff member's PIN or the configured terminal PIN works. |
+| C5 | **Every staff PIN shown on screen** in the role switcher, plus "Default: 1234 / 5678" and "Demo Supervisor PIN: 1234" hints. | **Fixed.** No PINs are shown. The new-staff PIN field is masked and has no default. |
+| C6 | **Server crash from one bad request.** A `null` entry in a sync batch threw an uncaught exception and took the whole backend down. | **Fixed.** Inputs are validated, every handler runs inside a try/catch, and bad records are reported back instead of crashing the server. |
+| C7 | **The test suite deleted the real database** (`npm test` removed `server/data/pos_database.json`). It also used `console.assert`, which never fails, so it always reported success. | **Fixed.** Tests use a temporary directory and real assertions. They now cover 14 security and behaviour checks. |
+
+## High
+
+| # | Finding | Status |
+|---|---------|--------|
+| H1 | **Stored XSS.** Toasts, the system log, receipts, sync history and image `src` attributes put product, customer and barcode text into `innerHTML` without escaping. A product named `<img onerror=…>`, or a scanned barcode, could run script and read the PINs from `localStorage`. | **Fixed.** Every one of those spots is escaped. Verified in the browser. |
+| H2 | **Offline sales lost.** Sales made offline were never added to the queue, so the sync sent the wrong records. The pending count was then reset to 0 whether or not the server accepted them. | **Fixed.** Every sale is stored with a `synced` flag and is cleared only when the server confirms it. Rejected sales stay queued. Verified end to end. |
+| H3 | **Transaction ID collisions.** IDs were a random 5-digit number. Two registers could pick the same one, and the server's duplicate check would silently drop the second sale. | **Fixed.** IDs are now 10 random hex characters on the register; the server uses a UUID when none is sent. |
+| H4 | **Online sale failures ignored.** If `POST /orders` failed, the sale was still marked as synced. | **Fixed.** A failed sale is queued for the next sync. |
+| H5 | **No brute-force limit** on 4-digit PIN login or supervisor checks. | **Fixed.** 5 failures per minute locks that client out for 5 minutes. |
+| H6 | **Supervisor role check bypass.** `requiredRole` was only checked for "Administrator", so a Cashier PIN passed any other check. | **Fixed.** Roles now rank Cashier < Manager < Admin. |
+| H7 | **Prices and totals taken from the client without checks** (negative quantities, totals that don't add up). | **Partly fixed.** Quantities and amounts are type-checked, and `total` must equal subtotal − discount + tax. **Open:** the server doesn't re-price items, because the register and server catalogs are different (see O1). |
+| H8 | **Stock taken off the wrong product.** The register and server number products differently, so matching by ID or name changed the wrong item's stock. | **Fixed.** Sales now carry the SKU, and the server matches by SKU first. |
+
+## Medium
+
+| # | Finding | Status |
+|---|---------|--------|
+| M1 | CORS `*` on every route. | **Fixed.** Only the origins in `OMNIPOS_ALLOWED_ORIGINS` are allowed (default `localhost:8080`). |
+| M2 | No request size limit (memory exhaustion). | **Fixed.** 1 MB body cap; 200 transactions per sync batch. |
+| M3 | Non-atomic database writes; a corrupt file was silently overwritten with seed data. | **Fixed.** Writes go to a temp file and are then renamed. A corrupt file is backed up and the server refuses to start rather than wiping data. |
+| M4 | The audit log trusted `userId` from the request body. | **Fixed.** The actor comes from the token. |
+| M5 | The realtime event stream was public and unlimited. | **Fixed.** Needs a token; at most 100 clients. |
+| M6 | The server listened on all network interfaces. | **Fixed.** Defaults to `127.0.0.1`; set `HOST` to expose it. |
+| M7 | The service worker served the cached page first, so fixes only reached registers on the second load. It also intercepted API calls. | **Fixed.** Network-first for the page; API and cross-origin requests aren't touched. |
+| M8 | No security headers. | **Fixed.** `nosniff`, `X-Frame-Options: DENY`, `no-referrer`, `no-store`. |
+
+## Still open
+
+- **O1. Two separate data models.** Fixed in round 2: the register loads its catalog, store settings and staff from the server.
+- **O2. Register-side security is advisory.** Fixed in round 2: PINs, promo codes, prices and roles are checked on the server. The register only caches a PBKDF2 hash of each PIN for offline sign-in.
+- **O3. The Tailwind Play CDN** (`cdn.tailwindcss.com`) is still loaded. It compiles CSS in the browser and has no integrity check. Build the CSS ahead of time (needs npm).
+- **O4. Demo credentials.** Fixed in round 2: every seeded PIN must be changed at first sign-in.
+- **O5. The token sits in `sessionStorage`.** Add a strict Content-Security-Policy once the Tailwind CDN is gone.
+
+## Round 2: commercial features
+
+Prompted by: what does a POS need before it can be used commercially?
+
+### Built
+
+| Area | What it does |
+| --- | --- |
+| Sign-in | Each person signs in with their own PIN. Seeded PINs (`1234`, `2468`, `5678`) must be changed at first sign-in. New PINs are 4 to 8 digits, unique, with no repeated digit or run like 1234. Five wrong tries lock the client for 5 minutes. |
+| Auto-lock | The register starts locked and locks again after 1 to 30 idle minutes (Settings). Locking ends the server session. Escape can't close the lock screen. |
+| Offline sign-in | Staff who signed in on this register before can unlock it offline. Only a salted PBKDF2 hash of each PIN is stored. |
+| Shifts and cash drawer | Sales need an open shift. Open with a float, pay cash in and out (pay-outs need a manager), print an X report, and close with a counted amount. The Z report shows the variance. |
+| Receipts | The server numbers receipts in sequence (R-000001) and refunds separately (RF-000001). Sales are idempotent on their transaction ID. |
+| Server-side pricing | The server prices every sale from its catalog, tax rate and promo codes. A live sale with a changed price is refused. Offline sales are kept but flagged when the price differed. Discounts are capped at `maxDiscountPercent`. |
+| Refunds | Look a sale up by receipt number and refund some or all lines. Refunds need a reason and a manager's approval, restock items on request, and can't exceed what was sold. Cash refunds come out of the open shift's drawer. |
+| Stock control | Stock changes go through the server with a reason (received, count, damaged, theft, return, other) and are logged as movements. Inventory and bulk edits save to the server. |
+| Staff management | Admins add staff, change roles, deactivate people and reset PINs on the server. Deactivating someone or changing their role signs them out at once. The last active admin can't be demoted. The register stores no PINs. |
+| Reports | Managers see today's net sales, refunds, payment methods, top products, sales by staff, low stock, flagged offline sales, and whether the audit log is intact. |
+| Audit log | Hash-chained, so editing or deleting an entry is detected (`GET /api/v1/audit/verify`). |
+
+### Taken out
+
+- The hard-coded admin profile (Sarah Jenkins forced in on every load), the role "unlock" button in Settings, and the editable profile ID, name, role and password.
+- The local terminal PIN, `password123`, the client-side promo list and local PIN storage for staff.
+- The register's own product and staff seeds. The server is the source.
+- Design mockups moved out of the served folder into `design/`.
+- The fake "Admin session active" notice in the notification panel.
+
+### Still needed before real trading
+
+These need a business decision, a supplier account or hardware, so they aren't built:
+
+Updated after round 4. Struck items are done.
+
+1. **Card payments.** "Card" still records a payment taken on a separate terminal. Integrating a processor (Stripe Terminal, Adyen, Pesapal) needs a merchant account. M-Pesa is now confirmed by Safaricom (round 4).
+2. **Fiscal and tax compliance.** Kenya requires KRA eTIMS invoices for VAT-registered sellers. Needs KRA registration and an eTIMS integrator or OSCU/VSCU device; not built.
+3. ~~Hardware.~~ Round 4: ESC/POS receipt printing over USB/serial (Chrome/Edge) with cash drawer kick. Keyboard-wedge scanners already worked.
+4. ~~Customers on the server.~~ Done in round 3; this note was out of date.
+5. **Database.** Each store now has its own JSON file with a daily backup (14 kept). That is fine for a handful of stores on one server. Past that, move to PostgreSQL and ship backups off the machine.
+6. **HTTPS and hosting.** See "Hosting several stores" below.
+7. **Tailwind build** (O3) and a Content-Security-Policy (O5). The operator console (`platform.html`) uses no CDN.
+
+## Round 4: hosting several stores, and its controls
+
+- **One server, many stores.** Each store has its own database file under `server/data/stores/`; on first start the existing database becomes store `MAIN`. Tokens carry the store id, and every request reads only that store's data. Live updates (SSE) and approvals are limited to the same store; a manager PIN from one store can't approve in another.
+- **Operators** (the people who host it) sign in to `platform.html` with an email and a 12+ character password (scrypt, throttled). They see counts and totals per store, never sales lines, customers or staff. Create one with `node server/manage.js add-operator you@example.com "Your name"` (password from `OMNIPOS_OPERATOR_PASSWORD` or a prompt). `node server/manage.js list-stores` lists stores.
+- **New stores** start empty with one admin and a random 6-digit PIN shown once, which must be changed at first sign-in.
+- **Billing.** Stores are `trial`, `active`, `suspended` or `closed`, with a paid-until date and 7 days' grace. A suspended or expired store gets 402 on every request until the operator records a payment or reactivates it. Plans cap branches (Basic 1, Pro 3, Enterprise 50).
+- **Self-serve signup** is off unless `OMNIPOS_ALLOW_SIGNUP=1`, and then throttled.
+- **M-Pesa** credentials are encrypted at rest (AES-256-GCM) and never returned. Safaricom's callback URL carries a random per-payment secret, checked in constant time, and the amount must match or the payment fails and raises an alert. A confirmation can pay for one sale only.
+- **Website API keys** look like `opk_<store>_<secret>`. Only a SHA-256 hash is stored, the key is shown once, and it reaches only the online routes. The website can't set prices: orders are priced from the catalog. Stock webhooks are signed with HMAC-SHA256.
+- **Assistant** gets aggregates only (totals, products, stock, branches); no customer names or phone numbers. Managers only.
+- **Lock screen** now takes 4 to 8 digit PINs. It used to send after 4 digits, so anyone with a longer PIN (allowed by the server) could not sign in.
+
+### Hosting several stores
+
+Set these on the server before going beyond localhost:
+
+| Variable | What it is |
+| --- | --- |
+| `OMNIPOS_TOKEN_SECRET` | Long random secret for signing tokens and deriving the settings encryption key. Keep it stable: changing it signs everyone out and makes saved M-Pesa keys unreadable. |
+| `OMNIPOS_ALLOWED_ORIGINS` | The register's web address(es), comma-separated. |
+| `HOST` | `0.0.0.0` to accept outside connections (behind a TLS proxy). |
+| `OMNIPOS_DATA_DIR` | Where store files and backups live. Back this folder up off the machine. |
+| `OMNIPOS_PUBLIC_URL` | The server's public https address, for Safaricom's payment callbacks. |
+| `OMNIPOS_ALLOW_SIGNUP` | `1` to let shops create trial stores themselves. |
+| `OMNIPOS_WEBHOOK_DELAY_MS` | Batching delay for website stock webhooks (default 3000). |
+| `OMNIPOS_MPESA_BASE_URL` | Only for testing against a fake Daraja server. |
+| `ANTHROPIC_API_KEY` | For the assistant, after `npm install @anthropic-ai/sdk` in `server/`. |
+
+Each register needs the store code once (lock screen → Set store code).
+
+## Round 3: retail features and their controls
+
+- Gift card numbers come from `crypto.randomInt`, are shown once, and are masked everywhere after (API, exports, logs). Balance checks are throttled like PIN attempts.
+- Every balance (points, store credit, account, gift card) changes only through a ledger entry with who, when and why. Money moves run in a transaction that rolls back if any step fails.
+- Voids and exchanges need manager approval. Voids are limited to the open shift, so a closed Z report never changes.
+- Store credit adjustments and credit limits are manager-only. A sale on account cannot pass the limit.
+- Alerts flag voids, large refunds and discounts, theft/damage and large adjustments, cash variances, price changes on offline sales, and anyone with too many refunds or voids in a day.
+- CSV exports are manager-only, audited, and prefix cells that start with `=`, `+`, `-` or `@` so a spreadsheet won't run them as formulas.
+- The register sends gift card, credit and deposit sales to the server before finishing them. A refused balance stops the sale instead of queueing it offline.
+
+## Layout and "AI feel"
+
+Applied the Impeccable rules (flat, hairline-first, small radii, no glow, glass or gradients, one accent that means something, short tracked labels, no emoji) to OmniPOS's own identity. I did not reskin it in Impeccable's brand (gold, lacquer, its wordmark).
+
+- **Undefined design tokens (real bug).** `gap-gutter`, `p-container-padding`, `text-headline-lg` and others were used about 130 times but never defined. So product cards touched each other, dialogs had no padding, and headings fell back to body size. They are now defined.
+- **Palette.** Replaced the stock Tailwind emerald/slate/purple with one pine accent, warm neutrals and an ink-blue secondary. The hard-coded `slate-*`, `emerald-*`, `purple-*` and similar classes now map to these.
+- **Type.** Three fonts (Outfit, Plus Jakarta, JetBrains Mono) are now one family, IBM Plex Sans and Plex Mono. `font-black` became `font-semibold`.
+- **Surfaces.** Radii shrank from 20–28px to 4–8px. Card shadows, glow, backdrop blur, glass cards, gradient logo tiles and the purple gradient banner are gone. So are the scale-on-press/hover effects and the bouncing success icon. Motion respects reduced-motion, and keyboard focus is always visible.
+- **Emoji and decoration.** Removed 🔒 👑 📥 👁 🎉 and the ✓ marks from the permissions tables and messages.
+- **Made-up data.** Removed "AWS Central Hub 99.98% uptime", "Starlink 242 Mbps", "14ms latency", "1,240 transactions", "checksum 0x7F2A" and the fake boot logs. Diagnostics now time a real request to the server.
+- **Wording.** "Enterprise POS", "Cloud Vault", "Central Gateway", "Ledger" and "RBAC Matrix" are gone in favour of plain words ("Sync now", "Role permissions", "Switch user"). The promo-code placeholder no longer lists valid codes.
+- **Layout.** Category filters get their own scrolling row instead of wrapping beside the heading. The duplicate profile card in the sidebar is gone, and the sidebar is narrower (320 → 256px).
