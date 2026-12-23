@@ -87,7 +87,7 @@ Updated after round 4. Struck items are done.
 2. **Fiscal and tax compliance.** Kenya requires KRA eTIMS invoices for VAT-registered sellers. Needs KRA registration and an eTIMS integrator or OSCU/VSCU device; not built.
 3. ~~Hardware.~~ Round 4: ESC/POS receipt printing over USB/serial (Chrome/Edge) with cash drawer kick. Keyboard-wedge scanners already worked.
 4. ~~Customers on the server.~~ Done in round 3; this note was out of date.
-5. **Database.** Each store now has its own JSON file with a daily backup (14 kept). That is fine for a handful of stores on one server. Past that, move to PostgreSQL and ship backups off the machine.
+5. **Database.** Each store now has its own JSON file with a daily backup and a copy at every server start if anything changed (14 of each kept). To restore one, stop the server and copy it from `backups/<store file>/` over the store's file. That is fine for a handful of stores on one server. Past that, move to PostgreSQL and ship backups off the machine.
 6. **HTTPS and hosting.** See "Hosting several stores" below.
 7. **Tailwind build** (O3) and a Content-Security-Policy (O5). The operator console (`platform.html`) uses no CDN.
 

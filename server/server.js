@@ -1,5 +1,6 @@
 const http = require('http');
 
+const stores = require('./stores');
 const { dispatch } = require('./routes');
 const { HttpError } = require('./errors');
 const { sendJson, sendError, requireAuth } = require('./http-utils');
@@ -135,6 +136,10 @@ const server = http.createServer((req, res) => {
 });
 
 if (require.main === module) {
+    const backup = stores.backupAll();
+    console.log(`Startup backup: ${backup.saved.length} saved, ${backup.unchanged.length} unchanged since the last one`);
+    if (backup.missing.length) console.error(`WARNING: no data file for ${backup.missing.join(', ')}. Restore it from the backups folder before anyone signs in, or a new empty store is created.`);
+    if (backup.failed.length) console.error(`WARNING: could not back up ${backup.failed.join(', ')}`);
     server.listen(PORT, HOST, () => {
         console.log(`OmniPOS backend listening on http://${HOST}:${PORT}`);
         console.log(`Allowed origins: ${[...ALLOWED_ORIGINS].join(', ')}`);

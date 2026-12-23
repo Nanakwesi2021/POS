@@ -1021,6 +1021,35 @@ test('each store gets a daily backup', async () => {
     assert.ok(fs.existsSync(dir) && fs.readdirSync(dir).some(f => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)));
 });
 
+test('startup backup copies every store, skips unchanged ones and reports a missing file', async () => {
+    const dir = path.join(tmpDir, 'backups', 'pos_database');
+    const copies = () => fs.readdirSync(dir).filter(f => f.startsWith('start-')).sort();
+    const codes = stores.listStores().map(s => s.code);
+    assert.ok(codes.length > 1);
+
+    const first = stores.backupAll();
+    assert.deepEqual(first.saved, ['store list', ...codes]);
+    const saved = path.join(dir, copies()[0]);
+    assert.equal(fs.readFileSync(saved, 'utf8'), fs.readFileSync(process.env.OMNIPOS_DB_FILE, 'utf8'));
+    assert.equal(fs.statSync(saved).mode & 0o777, 0o600, 'only the server account can read it');
+    assert.deepEqual(stores.backupAll().saved, [], 'a restart with nothing changed adds no copies');
+
+    for (let i = 0; i < 16; i++) {
+        db.addAuditLog('SYSTEM', `Backup test ${i}`, 'SYSTEM');
+        stores.backupAll();
+        await new Promise(r => setTimeout(r, 2));
+    }
+    assert.equal(copies().length, 14, 'only the newest 14 are kept');
+    assert.ok(fs.readdirSync(dir).some(f => /^\d{4}-/.test(f)), 'daily backups are left alone');
+
+    const moved = `${process.env.OMNIPOS_DB_FILE}.moved`;
+    fs.renameSync(process.env.OMNIPOS_DB_FILE, moved);
+    const lost = stores.backupAll();
+    fs.renameSync(moved, process.env.OMNIPOS_DB_FILE);
+    assert.deepEqual(lost.missing, ['MAIN']);
+    assert.equal(copies().length, 14, 'copies survive when the data file is gone');
+});
+
 test('guessing gift card numbers locks the client out', async () => {
     let last;
     for (let i = 0; i < 6; i++) last = await request('POST', '/api/v1/gift-cards/balance', { token: ctx.cashier, body: { code: String(1000000000000000 + i) } });

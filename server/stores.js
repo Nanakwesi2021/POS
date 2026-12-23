@@ -13,6 +13,9 @@ const { cleanText, today, addDays } = require('./util');
 
 const PLATFORM_FILE = path.join(DATA_DIR, 'platform.json');
 const LEGACY_FILE = process.env.OMNIPOS_DB_FILE || path.join(DATA_DIR, 'pos_database.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const START_BACKUPS_KEPT = 14;
+const START_BACKUP = /^start-.*\.json$/;
 const GRACE_DAYS = 7;
 const TRIAL_DAYS = 14;
 const STATUSES = ['trial', 'active', 'suspended', 'closed'];
@@ -259,6 +262,39 @@ function getOperator(id) {
     return load().operators.find(o => o.id === id) || null;
 }
 
+/** Copies one data file into its backup folder unless the newest startup copy is already the same. */
+function backupFile(file) {
+    const dir = path.join(BACKUP_DIR, path.basename(file, '.json'));
+    fs.mkdirSync(dir, { recursive: true });
+    const copies = () => fs.readdirSync(dir).filter(f => START_BACKUP.test(f)).sort().reverse();
+    const content = fs.readFileSync(file);
+    const [newest] = copies();
+    if (newest && content.equals(fs.readFileSync(path.join(dir, newest)))) return false;
+    const target = path.join(dir, `start-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+    fs.writeFileSync(`${target}.tmp`, content, { mode: 0o600 });
+    fs.renameSync(`${target}.tmp`, target);
+    copies().slice(START_BACKUPS_KEPT).forEach(f => fs.unlinkSync(path.join(dir, f)));
+    return true;
+}
+
+/**
+ * Run once at startup, before any request can change data: copies the store list and every
+ * store. A problem with one store is reported and never stops the others or the server.
+ */
+function backupAll() {
+    const result = { saved: [], unchanged: [], missing: [], failed: [] };
+    const files = [{ name: 'store list', file: PLATFORM_FILE }, ...listStores().map(s => ({ name: s.code, file: path.resolve(DATA_DIR, s.file) }))];
+    files.forEach(({ name, file }) => {
+        try {
+            if (!fs.existsSync(file)) result.missing.push(name);
+            else (backupFile(file) ? result.saved : result.unchanged).push(name);
+        } catch (err) {
+            result.failed.push(`${name} (${err.message})`);
+        }
+    });
+    return result;
+}
+
 /** For tests: forget cached state so a fresh data directory is read. */
 function reset() {
     platform = null;
@@ -267,5 +303,5 @@ function reset() {
 
 module.exports = {
     PLANS, STATUSES, GRACE_DAYS, load, listStores, getStore, findByCode, storeDb, resolveForSignIn, assertCanTrade,
-    billingState, publicStore, createStore, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, reset
+    billingState, publicStore, createStore, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, backupAll, reset
 };
