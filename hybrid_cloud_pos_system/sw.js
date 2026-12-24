@@ -1,4 +1,4 @@
-const CACHE_NAME = 'omnipos-cache-v7';
+const CACHE_NAME = 'omnipos-cache-v10';
 const ASSETS = [
   './',
   './index.html',

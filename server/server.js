@@ -7,7 +7,7 @@ const backups = require('./backup');
 const { dispatch, catalogFor } = require('./routes');
 const { HttpError } = require('./errors');
 const { sendJson, sendError, storeClaims, staffFor, authorise } = require('./http-utils');
-const { clientKey, withinRate, hasRole } = require('./security');
+const { clientKey, withinRate, hasRole, isExposed } = require('./security');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
@@ -226,7 +226,10 @@ async function stop() {
 async function main() {
     await start();
     // Reachable from outside: published starting PINs would let anyone in first.
-    const exposed = !['127.0.0.1', 'localhost', '::1'].includes(HOST) || Boolean(process.env.OMNIPOS_PUBLIC_URL) || Number(process.env.OMNIPOS_TRUST_PROXY) > 0;
+    const exposed = isExposed();
+    const open = await stores.storesWithPinOff();
+    if (open.length && exposed) throw new Error(`The PIN is off for ${open.join(', ')}, which is only allowed on this computer. Turn it back on first: node server/manage.js pin-on ${open[0]}`);
+    if (open.length) console.warn(`WARNING: the PIN is off for ${open.join(', ')}. Anyone using this computer has full access. To turn it on: node server/manage.js pin-on ${open[0]}`);
     const risky = exposed ? await stores.storesWithDefaultPins() : [];
     if (risky.length) {
         throw new Error(`${risky.join(', ')} still has starting PINs that are printed in the source code. Start the server on this machine only (without HOST, OMNIPOS_PUBLIC_URL and OMNIPOS_TRUST_PROXY), sign in as each person and choose new PINs, or deactivate them.`);

@@ -78,7 +78,7 @@ Round 3 built the customer, gift card, purchasing and back-office features. Roun
 - **Payment → Mobile Money**: sends an M-Pesa prompt when M-Pesa is set up.
 - **Online orders** (menu): the website's orders for this branch, with Mark ready, Take payment, Handed over, Shipped and Cancel.
 - **Ask about the business** (managers).
-- **Receipt printer** (menu): connect a USB/serial ESC/POS printer, auto-print, open the drawer on cash sales.
+- **Receipt printer** (menu): connect a USB, serial or Bluetooth ESC/POS printer, auto-print, open the drawer on cash sales. Opening the drawer without a sale is recorded in the audit log. Print on the receipt works with any printer the computer knows.
 - **Back office**: Branches & transfers, Reconciliation; for admins also M-Pesa and Website (API keys, webhook).
 
 ## Where round 5 lives

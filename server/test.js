@@ -1321,6 +1321,76 @@ test('the old JSON files copy across exactly, once, and are left as they were', 
     assert.equal(fs.readFileSync(file, 'utf8'), text);
 });
 
+test('a locked-out admin gets a new one-time PIN from the command line while the server runs', async () => {
+    const { store, adminPin } = await stores.createStore({ name: 'Locked Out', ownerName: 'Ada Admin', code: 'LOCKED' }, 'test');
+    const login = pin => request('POST', '/api/v1/auth/login', { body: { pin, storeCode: 'LOCKED' } });
+    const session = (await login(adminPin)).data.token;
+    const me = token => request('GET', '/api/v1/auth/me', { token });
+    assert.equal((await me(session)).status, 200);
+
+    // A separate process, as it is for the person hosting. It must leave the server's database running.
+    const run = (...args) => require('util').promisify(require('child_process').execFile)(process.execPath, ['manage.js', 'reset-pin', ...args], { cwd: __dirname });
+    const { stdout } = await run('locked');
+    const pin = stdout.match(/Ada Admin at Locked Out \(LOCKED\): (\d{6})\n/)[1];
+    assert.notEqual(pin, adminPin);
+
+    assert.equal((await me(session)).status, 401, 'signed out everywhere');
+    assert.equal((await login(adminPin)).status, 401, 'the old PIN stops working');
+    const fresh = await login(pin);
+    assert.equal(fresh.status, 200);
+    assert.equal(fresh.data.mustChangePin, true);
+
+    const log = await storage.withStore(store.id, 'write', d => {
+        d.createUser({ name: 'Second Admin', role: 'Admin', email: 'second@example.test', pin: '8264' }, 'test');
+        return null;
+    }).then(() => rawText(`SELECT doc FROM audit_logs WHERE store_id = '${store.id}'`));
+    assert.match(log, /PIN reset for Ada Admin/);
+    assert.ok(!log.includes(pin), 'the PIN is not written down');
+
+    await assert.rejects(run('LOCKED'), /more than one admin.*Ada Admin.*Second Admin/s);
+    await assert.rejects(run('LOCKED', 'Nobody'), /No active admin with that name/);
+    await assert.rejects(run('NOSUCH'), /No store with that code/);
+    assert.match((await run('LOCKED', 'second', 'admin')).stdout, /Second Admin at Locked Out/);
+    assert.equal((await login(pin)).status, 200, 'the other admin is not affected');
+});
+
+test('PIN off: opens one shop on this computer only, until the PIN is turned back on', async () => {
+    const { store } = await stores.createStore({ name: 'Open Shop', ownerName: 'Olu Owner', code: 'OPENSHOP' }, 'test');
+    const run = (...args) => require('util').promisify(require('child_process').execFile)(process.execPath, ['manage.js', ...args], { cwd: __dirname });
+    const open = (storeCode, headers = {}) => request('POST', '/api/v1/auth/open', { body: { storeCode }, headers });
+    const products = token => request('GET', '/api/v1/products', { token });
+    assert.equal((await open('OPENSHOP')).data.pinOff, false, 'off unless asked for');
+
+    assert.match((await run('pin-off', 'openshop')).stdout, /PIN is off for Open Shop.*opens as Olu Owner/);
+    const opened = await open('OPENSHOP', { Origin: 'http://localhost:8080' });
+    assert.equal(opened.data.pinOff, true);
+    assert.equal(opened.data.user.name, 'Olu Owner');
+    assert.equal((await products(opened.data.token)).status, 200, 'even though the one-time PIN was never changed');
+    assert.equal((await open('7008')).data.store.code, 'OPENSHOP', 'an unknown code opens the only shop with the PIN off');
+    const ticket = (await request('POST', '/api/v1/events/ticket', { token: opened.data.token })).data.ticket;
+    assert.equal(JSON.parse(Buffer.from(ticket.split('.')[0], 'base64url')).pinOff, true);
+
+    assert.equal((await open('MAIN')).data.pinOff, false, 'other shops keep their PIN');
+    for (const headers of [{ 'X-Forwarded-For': '127.0.0.1' }, { Host: 'evil.example' }, { Origin: 'https://evil.example' }, { Origin: 'null' }, { Host: 'localhost.evil.example' }]) {
+        const answer = await open('OPENSHOP', headers);
+        assert.equal(answer.data.pinOff, false, JSON.stringify(headers));
+        assert.equal(answer.data.token, undefined);
+    }
+    for (const [key, value] of [['HOST', '0.0.0.0'], ['OMNIPOS_PUBLIC_URL', 'https://pos.example'], ['OMNIPOS_TRUST_PROXY', '1']]) {
+        process.env[key] = value;
+        try {
+            assert.equal((await open('OPENSHOP')).data.pinOff, false, key);
+            await assert.rejects(run('pin-off', 'MAIN', 'EMP-901'), /this computer alone/);
+        } finally { delete process.env[key]; }
+    }
+
+    assert.match((await run('pin-on', 'OPENSHOP')).stdout, /asks for a PIN/);
+    assert.equal((await products(opened.data.token)).status, 401, 'sessions opened without a PIN end');
+    assert.equal((await open('OPENSHOP')).data.pinOff, false);
+    const log = await rawText(`SELECT doc FROM audit_logs WHERE store_id = '${store.id}'`);
+    for (const line of [/PIN turned off/, /Opened without a PIN: Olu Owner/, /PIN turned back on/]) assert.match(log, line);
+});
+
 test('guessing gift card numbers locks the client out', async () => {
     let last;
     for (let i = 0; i < 6; i++) last = await request('POST', '/api/v1/gift-cards/balance', { token: ctx.cashier, body: { code: String(1000000000000000 + i) } });

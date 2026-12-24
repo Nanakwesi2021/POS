@@ -29,15 +29,17 @@ function staffFor(claims, db) {
 /**
  * Checks a signed-in request against the live records of its store: a deactivated user, a revoked
  * session, a role change or a lapsed subscription all take effect at once.
- * Returns { sub, role, user, store, db } or throws 401, 402 or 403.
+ * A session opened with the PIN off lasts only while it stays off.
+ * Returns { sub, role, user, store, db, pinOff } or throws 401, 402 or 403.
  */
 function authorise(claims, db, store, requiredRole = null, { allowPinChange = false } = {}) {
     const user = staffFor(claims, db);
-    if (!user) throw signInAgain();
+    const pinOff = Boolean(claims.pinOff);
+    if (!user || (pinOff && (store.pinOff || {}).userId !== user.id)) throw signInAgain();
     stores.assertCanTrade(store);
-    if (user.mustChangePin && !allowPinChange) throw new HttpError(403, 'Change your PIN before continuing', { code: 'PIN_CHANGE_REQUIRED' });
+    if (user.mustChangePin && !allowPinChange && !pinOff) throw new HttpError(403, 'Change your PIN before continuing', { code: 'PIN_CHANGE_REQUIRED' });
     if (!hasRole(user.role, requiredRole)) throw new HttpError(403, `${requiredRole} role required`, { code: 'FORBIDDEN' });
-    return { sub: user.id, role: user.role, user, store, db };
+    return { sub: user.id, role: user.role, user, store, db, pinOff };
 }
 
 /**

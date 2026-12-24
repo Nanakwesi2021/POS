@@ -147,18 +147,26 @@ async function offlineVerify(pin) {
 // Sign-in, PIN change, sessions
 // =============================================================================
 
+/** Why the last sign-in was refused, for the lock screen. Only a wrong PIN is called one. */
+let unlockError = "";
+
 async function commerceUnlock(pin) {
+    unlockError = "Invalid PIN. Try again.";
     const res = await apiJson("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ pin }) });
 
     if (res.status === 0) {
         const cached = await offlineVerify(pin);
-        if (!cached) return false;
+        if (!cached) {
+            unlockError = "Can't reach the server, and this PIN hasn't been used on this register before.";
+            return false;
+        }
         applySignedInUser(cached, { offline: true });
         showToast(`Signed in offline as ${cached.name}. Sales will sync when the server is back.`, "warning");
         return true;
     }
     if (!res.ok) {
-        if (res.status === 429) showToast(res.data.error, "error");
+        if (res.data.code === "STORE_NOT_FOUND") unlockError = "No shop has that store code. Check the code above; your PIN wasn't checked.";
+        else if (res.status !== 401) unlockError = res.data.error || "Could not sign in. Try again.";
         return false;
     }
 
@@ -168,6 +176,7 @@ async function commerceUnlock(pin) {
         const newPin = await forcePinChange(pin, res.data.user);
         if (!newPin) {
             sessionStorage.removeItem(API_TOKEN_KEY);
+            unlockError = "Choose your own PIN to finish signing in.";
             return false;
         }
         activePin = newPin;
@@ -176,6 +185,31 @@ async function commerceUnlock(pin) {
     applySignedInUser(res.data.user, { offline: false });
     afterSignIn();
     return true;
+}
+
+/** True while this register is open in a shop whose PIN is turned off (manage.js pin-off). */
+let openedWithoutPin = false;
+let lastOpenAttempt = 0;
+
+function showPinOff(on) {
+    openedWithoutPin = on;
+    document.getElementById("pin-off-pill").classList.toggle("hidden", !on);
+}
+
+/** Opens the register without a PIN if the server says this shop allows it on this computer. */
+async function openWithoutPin() {
+    if (Date.now() - lastOpenAttempt < 2000) return; // never loop if the server keeps refusing
+    lastOpenAttempt = Date.now();
+    const res = await apiJson("/api/v1/auth/open", { method: "POST", body: JSON.stringify({ storeCode: storeCode() }) });
+    if (!res.ok || !res.data.pinOff || !elements.lockDialog.open || getApiToken()) return;
+    sessionStorage.setItem(API_TOKEN_KEY, res.data.token);
+    setStoreCode(res.data.store.code);
+    applySignedInUser(res.data.user, { offline: false });
+    showPinOff(true);
+    const codeDialog = document.getElementById("store-code-dialog");
+    if (codeDialog && codeDialog.open) codeDialog.close();
+    elements.lockDialog.close();
+    afterSignIn();
 }
 
 function applySignedInUser(user, { offline }) {
@@ -201,6 +235,7 @@ function afterSignIn() {
 
 function endSession() {
     sessionStorage.removeItem(API_TOKEN_KEY);
+    showPinOff(false);
     state.settings.userProfile = { id: null, name: "Signed out", role: "Cashier", avatar: "" };
     updateUserProfileUI();
     applyRolePermissions();
@@ -817,7 +852,7 @@ function resetIdleTimer() {
     idleTimer = setTimeout(() => {
         // Don't interrupt a payment in progress; check again shortly.
         const busy = ["payment-dialog", "split-dialog"].some(id => { const d = document.getElementById(id); return d && d.open; });
-        if (busy) { resetIdleTimer(); return; }
+        if (busy || openedWithoutPin) { resetIdleTimer(); return; }
         if (!elements.lockDialog.open) {
             addLogEntry("Locked after inactivity.");
             openLockScreen();
@@ -830,6 +865,7 @@ const openLockScreenUnsafe = openLockScreen;
 openLockScreen = function () {
     endSession();
     openLockScreenUnsafe();
+    openWithoutPin();
 };
 
 window.addEventListener("DOMContentLoaded", () => {
@@ -844,6 +880,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (!elements.lockDialog.open) resetIdleTimer();
     }, { passive: true }));
 
+    document.getElementById("pin-off-pill").addEventListener("click", () => askStoreCode());
     document.getElementById("shift-btn").addEventListener("click", openShiftDialog);
     document.getElementById("refund-btn").addEventListener("click", () => openRefundDialog());
     const changePinBtn = document.getElementById("change-my-pin-btn");

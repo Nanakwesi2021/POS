@@ -125,6 +125,24 @@ function clientKey(req) {
     return req.socket.remoteAddress || 'unknown';
 }
 
+// ---- Is this server only for the computer it runs on? ----
+
+const LOCAL_NAMES = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+
+/** True when other computers may be able to reach this server, directly or through a proxy. */
+const isExposed = () => !LOCAL_NAMES.includes(process.env.HOST || '127.0.0.1') || Boolean(process.env.OMNIPOS_PUBLIC_URL) || Number(process.env.OMNIPOS_TRUST_PROXY) > 0;
+
+/**
+ * True for a request made on this computer to a page or server on this computer. The names are
+ * checked as well as the address: a website can point its own name at 127.0.0.1.
+ */
+function isFromHere(req) {
+    const address = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    if (isExposed() || !['127.0.0.1', '::1'].includes(address) || req.headers['x-forwarded-for'] || req.headers.forwarded) return false;
+    const names = [`http://${req.headers.host}`, req.headers.origin].filter(v => v !== undefined);
+    return names.every(v => { try { return LOCAL_NAMES.includes(new URL(v).hostname); } catch { return false; } });
+}
+
 // ---- Request rate limits (fixed one-minute windows) ----
 // Kept in memory, so with several servers each one allows this much. Sign-in limits are shared: see limits.js.
 
@@ -150,7 +168,7 @@ module.exports = {
     withinRate,
     pinLookup,
     isCurrentLookup,
-    clientKey,
+    clientKey, isExposed, isFromHere,
     encryptSecret,
     decryptSecret,
     DATA_DIR

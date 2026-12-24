@@ -68,6 +68,15 @@ function renderStoreCodeLine() {
     line.querySelector("button").addEventListener("click", askStoreCode);
 }
 
+function setStoreCode(code) {
+    if (code === storeCode()) return;
+    // Offline sign-in caches belong to the previous store.
+    localStorage.removeItem(OFFLINE_CREDS_KEY);
+    localStorage.removeItem(BRANCH_KEY);
+    localStorage.setItem(STORE_CODE_KEY, code);
+    renderStoreCodeLine();
+}
+
 function askStoreCode() {
     const { dialog, body } = commerceDialog("store-code-dialog", "Store code", "max-w-sm");
     body.innerHTML = `
@@ -83,15 +92,11 @@ function askStoreCode() {
     body.querySelector('[data-role="form"]').addEventListener("submit", e => {
         e.preventDefault();
         const code = body.querySelector('[data-role="code"]').value.trim().toUpperCase();
-        if (code !== storeCode()) {
-            // Offline sign-in caches belong to the previous store.
-            localStorage.removeItem(OFFLINE_CREDS_KEY);
-            localStorage.removeItem(BRANCH_KEY);
-        }
-        localStorage.setItem(STORE_CODE_KEY, code);
+        const switching = code !== storeCode() && !elements.lockDialog.open;
+        setStoreCode(code);
         dialog.close();
-        renderStoreCodeLine();
-        showToast(`Store code set to ${code}. Enter your PIN.`, "success");
+        if (switching) openLockScreen(); // leave the shop that is open now
+        else if (!openedWithoutPin) { showToast(`Store code set to ${code}. Enter your PIN.`, "success"); openWithoutPin(); }
     });
     if (!dialog.open) dialog.showModal();
     body.querySelector('[data-role="code"]').select();
@@ -708,110 +713,310 @@ function openAssistant() {
 }
 
 // =============================================================================
-// Receipt printer (ESC/POS over USB/serial) and cash drawer
+// Receipt printer (ESC/POS over USB or serial) and cash drawer
 // =============================================================================
 
+const ESC = 0x1b, GS = 0x1d;
+const USB_PRINTER_CLASS = 7;
+// Drawers are wired to pin 2 or pin 5; the pin that isn't used ignores the pulse.
+const DRAWER_PULSE = [ESC, 0x70, 0x00, 0x19, 0xfa, ESC, 0x70, 0x01, 0x19, 0xfa];
+const PRINTER_DEFAULTS = { width: 42, autoPrint: true, drawer: true, baudRate: 9600, device: null };
+
+/** Where a USB device takes print data: a printer interface if it has one, else any bulk output. */
+function usbOutput(device) {
+    const outputs = (device.configuration ? device.configuration.interfaces : []).flatMap(i => i.alternates.flatMap(alt =>
+        alt.endpoints.filter(e => e.direction === "out" && e.type === "bulk").map(e => ({
+            interfaceNumber: i.interfaceNumber, alternate: alt.alternateSetting, endpoint: e.endpointNumber, isPrinter: alt.interfaceClass === USB_PRINTER_CLASS
+        }))));
+    return outputs.find(o => o.isPrinter) || outputs[0] || null;
+}
+
 const printer = {
-    port: null,
-    settings: (() => { try { return { width: 42, autoPrint: true, drawer: true, ...JSON.parse(localStorage.getItem(PRINTER_KEY) || "{}") }; } catch { return { width: 42, autoPrint: true, drawer: true }; } })(),
+    link: null, // { kind, handle, send(bytes), close() } while connected
+    queue: Promise.resolve(),
+    opening: null,
+    onChange: null, // redraws the settings window while it is open
+    settings: (() => { try { return { ...PRINTER_DEFAULTS, ...JSON.parse(localStorage.getItem(PRINTER_KEY) || "{}") }; } catch { return { ...PRINTER_DEFAULTS }; } })(),
     save() { localStorage.setItem(PRINTER_KEY, JSON.stringify(this.settings)); },
-    supported: () => "serial" in navigator,
-    async reconnect() {
-        if (!this.supported() || this.port) return;
-        const [port] = await navigator.serial.getPorts();
-        if (port) await this.open(port).catch(() => {});
+    hasUsb: () => "usb" in navigator,
+    hasSerial: () => "serial" in navigator,
+    changed() { if (this.onChange) this.onChange(); },
+
+    async openUsb(device) {
+        await device.open();
+        try {
+            if (!device.configuration) await device.selectConfiguration(1);
+            const out = usbOutput(device);
+            if (!out) throw new Error("That device is not a receipt printer.");
+            await device.claimInterface(out.interfaceNumber);
+            if (out.alternate) await device.selectAlternateInterface(out.interfaceNumber, out.alternate);
+            return {
+                kind: "usb", handle: device, close: () => device.close(),
+                async send(bytes) {
+                    const result = await device.transferOut(out.endpoint, bytes);
+                    if (result.status === "ok") return;
+                    if (result.status === "stall") await device.clearHalt("out", out.endpoint).catch(() => {});
+                    throw new Error("The printer refused it. Check the paper and the cover.");
+                }
+            };
+        } catch (err) {
+            await device.close().catch(() => {});
+            throw err;
+        }
     },
-    async open(port) {
-        await port.open({ baudRate: 9600 });
-        this.port = port;
+    async openSerial(port) {
+        await port.open({ baudRate: this.settings.baudRate });
+        let writer = null;
+        return {
+            kind: "serial", handle: port,
+            async close() { if (writer) await writer.abort().catch(() => {}); await port.close(); },
+            async send(bytes) {
+                if (!port.writable) throw new Error("The printer was unplugged.");
+                writer = port.writable.getWriter();
+                try { await writer.write(bytes); } finally { writer.releaseLock(); writer = null; }
+            }
+        };
     },
-    async write(bytes) {
-        if (!this.port || !this.port.writable) throw new Error("Printer not connected");
-        const writer = this.port.writable.getWriter();
-        try { await writer.write(bytes); } finally { writer.releaseLock(); }
+    async connect(kind, handle) {
+        await this.disconnect();
+        this.link = kind === "usb" ? await this.openUsb(handle) : await this.openSerial(handle);
+        const info = kind === "usb" ? handle : handle.getInfo();
+        this.settings.device = { kind, vendorId: info.vendorId ?? info.usbVendorId ?? null, productId: info.productId ?? info.usbProductId ?? null,
+            name: kind === "usb" ? handle.productName || "USB printer" : "Serial printer" };
+        this.save();
+        this.changed();
+    },
+    async disconnect() {
+        const link = this.link;
+        this.link = null;
+        // Closing a printer that has stopped answering can itself hang.
+        if (link) await Promise.race([link.close().catch(() => {}), new Promise(r => setTimeout(r, 1000))]);
+    },
+    /** Opens the printer this register used last. The browser remembers the permission. */
+    reconnect() {
+        // Plugging in and a sale can both ask at once; open it only once.
+        if (!this.opening) this.opening = this.openSaved().finally(() => { this.opening = null; });
+        return this.opening;
+    },
+    async openSaved() {
+        const saved = this.settings.device;
+        if (this.link || !saved) return;
+        const same = (vendorId, productId) => (vendorId ?? null) === saved.vendorId && (productId ?? null) === saved.productId;
+        try {
+            if (saved.kind === "usb" && this.hasUsb()) {
+                const device = (await navigator.usb.getDevices()).find(d => same(d.vendorId, d.productId));
+                if (device) await this.connect("usb", device);
+            } else if (saved.kind === "serial" && this.hasSerial()) {
+                const port = (await navigator.serial.getPorts()).find(p => same(p.getInfo().usbVendorId, p.getInfo().usbProductId));
+                if (port) await this.connect("serial", port);
+            }
+        } catch (err) { addLogEntry(`WARN: Receipt printer not opened: ${err.message}`); }
+    },
+    unplugged(handle) {
+        if (!this.link || this.link.handle !== handle) return;
+        this.disconnect();
+        showToast("The receipt printer was disconnected.", "warning");
+        this.changed();
+    },
+    /** Sends bytes, one job at a time. A printer that is off or out of paper can take data forever, so there is a limit. */
+    write(bytes) {
+        const job = async () => {
+            if (!this.link) await this.reconnect();
+            if (!this.link) throw new Error("The printer is not connected. Open Receipt printer in the menu.");
+            let timer;
+            const tooLong = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("The printer is not responding. Check that it is on and has paper."), { stuck: true })), 5000 + bytes.length * 2); });
+            try {
+                await Promise.race([this.link.send(new Uint8Array(bytes)), tooLong]);
+            } catch (err) {
+                if (err.stuck || err.name === "NetworkError" || err.name === "NotFoundError" || err.name === "InvalidStateError") { await this.disconnect(); this.changed(); }
+                throw err;
+            } finally { clearTimeout(timer); }
+        };
+        const done = this.queue.then(job);
+        this.queue = done.catch(() => {});
+        return done;
     }
 };
 
-const ESC = 0x1b, GS = 0x1d;
-function escposReceipt(tx, { kick }) {
-    const width = printer.settings.width;
-    const store = state.serverStore || {};
-    const out = [ESC, 0x40]; // initialise
-    const text = s => { for (const ch of String(s).normalize("NFKD").replace(/[^\x20-\x7e\n]/g, "")) out.push(ch.charCodeAt(0)); };
-    const line = (s = "") => text(`${s}\n`);
-    const cols = (l, r) => { l = String(l); r = String(r); line(l.slice(0, Math.max(1, width - r.length - 1)).padEnd(width - r.length) + r); };
-    const align = n => out.push(ESC, 0x61, n);
-    const bold = on => out.push(ESC, 0x45, on ? 1 : 0);
-    const amt = n => (Number(n) || 0).toFixed(2);
+/** Thermal printers start in a plain character set: keep letters, drop accents, mark the rest. */
+const plainText = s => String(s ?? "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/\s/g, " ")
+    .normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e]/g, "?");
 
-    align(1); bold(true); line(store.name || "Receipt"); bold(false);
-    if (store.address) line(store.address);
-    if (store.taxId) line(`Tax ID ${store.taxId}`);
-    line(tx.receiptNo ? `Receipt ${tx.receiptNo}` : `Sale ${tx.txId}`);
-    line(new Date(tx.soldAt || Date.now()).toLocaleString());
-    align(0); line("-".repeat(width));
-    tx.items.forEach(i => { cols(`${i.qty} x ${i.name}`, amt(i.price * i.qty)); });
-    line("-".repeat(width));
+function wrapText(s, width) {
+    const lines = [];
+    let rest = plainText(s).trim();
+    while (rest.length > width) {
+        const space = rest.lastIndexOf(" ", width);
+        const at = space > 0 ? space : width;
+        lines.push(rest.slice(0, at));
+        rest = rest.slice(at).trim();
+    }
+    return [...lines, rest];
+}
+
+/** The receipt as lines of { text, center, bold }, for the thermal printer and the normal one. */
+function receiptLines(tx, width, { copy = false } = {}) {
+    const store = state.serverStore || {};
+    const out = [];
+    const add = (s, style = {}) => wrapText(s, width).forEach(text => out.push({ text, ...style }));
+    const cols = (l, r, style = {}) => {
+        const right = plainText(r);
+        const left = wrapText(l, Math.max(8, width - right.length - 1));
+        left.forEach((text, i) => out.push({ text: i === left.length - 1 ? text.padEnd(width - right.length) + right : text, ...style }));
+    };
+    const amt = n => (Number(n) || 0).toFixed(2);
+    const payments = tx.paymentDetails || [];
+    const paid = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const change = tx.change ?? Math.max(0, paid - tx.total);
+    const due = tx.layaway ? Math.max(0, tx.total - paid) : 0;
+    const center = { center: true };
+
+    add(store.name || "Receipt", { center: true, bold: true });
+    if (store.address) add(store.address, center);
+    if (store.taxId) add(`Tax ID ${store.taxId}`, center);
+    if (copy) add("COPY", { center: true, bold: true });
+    add(tx.receiptNo ? `Receipt ${tx.receiptNo}` : `Sale ${tx.txId}`, center);
+    add(new Date(tx.soldAt || Date.now()).toLocaleString(), center);
+    if (tx.customer && !/^guest/i.test(tx.customer)) add(`Customer: ${tx.customer}`, center);
+    add("-".repeat(width));
+    tx.items.forEach(i => {
+        cols(`${i.qty} x ${i.name}`, amt(i.price * i.qty));
+        if (i.qty > 1) add(`    @ ${amt(i.price)}`);
+    });
+    add("-".repeat(width));
     cols("Subtotal", amt(tx.subtotal));
     if (tx.discount) cols("Discount", `-${amt(tx.discount)}`);
     cols("Tax", amt(tx.tax));
-    bold(true); cols("TOTAL", amt(tx.total)); bold(false);
-    (tx.paymentDetails || []).forEach(p => cols(p.method, amt(p.amount)));
-    line();
-    align(1); if (store.receiptFooter) line(store.receiptFooter);
-    out.push(0x0a, 0x0a, 0x0a, GS, 0x56, 0x42, 0x00); // feed and cut
-    if (kick) out.push(ESC, 0x70, 0x00, 0x19, 0xfa); // open drawer on pin 2
-    return new Uint8Array(out);
+    cols("TOTAL", `${store.currency ? `${store.currency} ` : ""}${amt(tx.total)}`, { bold: true });
+    payments.forEach(p => cols(p.method, amt(p.amount)));
+    if (change > 0.004) cols("Change", amt(change));
+    if (due > 0.004) cols("Balance due", amt(due), { bold: true });
+    if (store.receiptFooter) { add(""); add(store.receiptFooter, center); }
+    return out;
 }
 
-async function printReceiptToDevice(tx, { manual = false } = {}) {
-    if (!printer.port) { if (manual) showToast("Connect the receipt printer first (menu → Receipt printer).", "warning"); return; }
-    const kick = printer.settings.drawer && (tx.paymentDetails || []).some(p => normalizePaymentMethod(p.method) === "Cash");
-    try { await printer.write(escposReceipt(tx, { kick })); }
-    catch (err) { showToast(`Printer: ${err.message}`, "error"); }
+function escposReceipt(tx, options) {
+    const out = [ESC, 0x40]; // initialise
+    receiptLines(tx, printer.settings.width, options).forEach(l => {
+        out.push(ESC, 0x61, l.center ? 1 : 0, ESC, 0x45, l.bold ? 1 : 0, ...[...l.text].map(c => c.charCodeAt(0)), 0x0a);
+    });
+    out.push(ESC, 0x45, 0, 0x0a, 0x0a, 0x0a, GS, 0x56, 0x42, 0x00); // feed and cut
+    return out;
+}
+
+const printedSales = new Set(); // sales already on paper: printing one again says COPY
+
+async function printReceiptToDevice(tx) {
+    try {
+        await printer.write(escposReceipt(tx, { copy: printedSales.has(tx.txId) }));
+        printedSales.add(tx.txId);
+        return true;
+    } catch (err) {
+        showToast(`Receipt not printed. ${err.message}`, "error");
+        return false;
+    }
+}
+
+/** The normal Print button: just the receipt, through the computer's own printer list. */
+function printReceiptOnPaper(tx) {
+    let paper = document.getElementById("paper-receipt");
+    if (!paper) {
+        paper = document.createElement("div");
+        paper.id = "paper-receipt";
+        document.body.appendChild(paper);
+    }
+    const { width } = printer.settings;
+    paper.style.setProperty("--columns", width);
+    paper.style.setProperty("--paper", width === 32 ? "48mm" : "72mm");
+    paper.innerHTML = receiptLines(tx, width, { copy: printedSales.has(tx.txId) }).map(l =>
+        `<div style="${l.center ? "text-align:center;" : ""}${l.bold ? "font-weight:700" : ""}">${escapeHTML(l.text) || "&nbsp;"}</div>`).join("");
+    printedSales.add(tx.txId);
+    window.print();
+}
+
+/** After each sale: the drawer opens at once; the receipt waits a moment for its official number. */
+async function printAfterSale(tx) {
+    if (!printer.settings.device) return; // no printer has been set up on this register
+    const cash = (tx.paymentDetails || []).some(p => normalizePaymentMethod(p.method) === "Cash" && Number(p.amount) > 0);
+    if (printer.settings.drawer && cash) printer.write(DRAWER_PULSE).catch(err => { if (!printer.settings.autoPrint) showToast(`Drawer not opened. ${err.message}`, "error"); });
+    if (!printer.settings.autoPrint) return;
+    await Promise.race([saleSaving, new Promise(r => setTimeout(r, 4000))]);
+    await printReceiptToDevice(tx);
 }
 
 const renderReceiptFeatureBase = renderReceipt;
 renderReceipt = function (tx) {
     renderReceiptFeatureBase(tx);
-    if (printer.settings.autoPrint) printReceiptToDevice(tx);
+    printAfterSale(tx);
 };
 
 function openPrinterSettings() {
     const { dialog, body } = commerceDialog("printer-dialog", "Receipt printer & cash drawer", "max-w-md");
+    let note = "";
     const draw = () => {
         const s = printer.settings;
-        body.innerHTML = printer.supported() ? `
-            <p class="text-sm text-on-surface-variant">Works with ESC/POS thermal printers (Epson, Xprinter and most others) on USB or serial, in Chrome or Edge. A cash drawer plugged into the printer opens on cash sales.</p>
-            <p class="text-sm">Status: <span class="font-semibold ${printer.port ? "text-primary" : "text-on-surface-variant"}">${printer.port ? "Connected" : "Not connected"}</span></p>
+        const on = Boolean(printer.link);
+        const off = on ? "" : "disabled";
+        const DISABLED = "disabled:opacity-50 disabled:cursor-not-allowed";
+        const status = on ? `Connected${s.device ? ` (${escapeHTML(s.device.name)})` : ""}` : s.device ? "Not connected. Check that it is plugged in and switched on." : "Not connected";
+        body.innerHTML = `
+            ${printer.hasUsb() || printer.hasSerial() ? `
+            <p class="text-sm text-on-surface-variant">For ESC/POS thermal printers (Epson, Xprinter and most others). A cash drawer plugged into the printer opens on cash sales.</p>
+            <p class="text-sm">Status: <span class="font-semibold ${on ? "text-primary" : "text-on-surface-variant"}" data-role="status">${status}</span></p>
             <div class="flex flex-wrap gap-2">
-                <button type="button" class="${BTN_PRIMARY}" data-role="connect">${printer.port ? "Choose another printer" : "Connect printer"}</button>
-                <button type="button" class="${BTN_SECONDARY}" data-role="test" ${printer.port ? "" : "disabled"}>Test print</button>
-                <button type="button" class="${BTN_SECONDARY}" data-role="drawer" ${printer.port ? "" : "disabled"}>Open drawer</button>
+                ${printer.hasUsb() ? `<button type="button" class="${on ? BTN_SECONDARY : BTN_PRIMARY}" data-connect="usb">Connect USB printer</button>` : ""}
+                ${printer.hasSerial() ? `<button type="button" class="${BTN_SECONDARY}" data-connect="serial">Connect serial or Bluetooth</button>` : ""}
             </div>
+            <p class="text-sm text-on-surface-variant" data-role="note" aria-live="polite">${escapeHTML(note)}</p>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="${BTN_SECONDARY} ${DISABLED}" data-role="test" ${off}>Test print</button>
+                <button type="button" class="${BTN_SECONDARY} ${DISABLED}" data-role="drawer" ${off}>Open drawer</button>
+            </div>
+            ${s.device && s.device.kind === "serial" ? `<label class="text-sm block">Speed (printed on the printer's self-test page)<select class="${INPUT} mt-1" data-role="baud">${[9600, 19200, 38400, 57600, 115200].map(b => `<option ${b === s.baudRate ? "selected" : ""}>${b}</option>`).join("")}</select></label>` : ""}`
+            : `<p class="text-sm text-on-surface-variant">This browser can't talk to receipt printers directly. Use Chrome or Edge on a computer, or add the printer to the computer and use Print on the receipt.</p>`}
             <label class="text-sm block">Paper width<select class="${INPUT} mt-1" data-role="width"><option value="42" ${s.width === 42 ? "selected" : ""}>80 mm</option><option value="32" ${s.width === 32 ? "selected" : ""}>58 mm</option></select></label>
+            ${printer.hasUsb() || printer.hasSerial() ? `
             <label class="flex items-center gap-2 text-sm"><input type="checkbox" data-role="auto" ${s.autoPrint ? "checked" : ""}> Print every receipt automatically</label>
-            <label class="flex items-center gap-2 text-sm"><input type="checkbox" data-role="kick" ${s.drawer ? "checked" : ""}> Open the cash drawer on cash sales</label>`
-            : `<p class="text-sm text-on-surface-variant">This browser can't talk to USB printers. Use Chrome or Edge on a computer, or print receipts with the normal Print button.</p>`;
-        if (!printer.supported()) return;
-        body.querySelector('[data-role="connect"]').addEventListener("click", async () => {
+            <label class="flex items-center gap-2 text-sm"><input type="checkbox" data-role="kick" ${s.drawer ? "checked" : ""}> Open the cash drawer on cash sales</label>` : ""}`;
+
+        const on_ = (role, event, fn) => { const el = body.querySelector(`[data-role="${role}"]`); if (el) el.addEventListener(event, fn); };
+        body.querySelectorAll("[data-connect]").forEach(btn => btn.addEventListener("click", async () => {
+            const kind = btn.dataset.connect;
+            note = "";
             try {
-                const port = await navigator.serial.requestPort();
-                if (printer.port) await printer.port.close().catch(() => {});
-                printer.port = null;
-                await printer.open(port);
-                showToast("Printer connected.", "success");
-            } catch (err) { if (err.name !== "NotFoundError") showToast(`Could not connect: ${err.message}`, "error"); }
+                const handle = kind === "usb" ? await navigator.usb.requestDevice({ filters: [{ classCode: USB_PRINTER_CLASS }] }) : await navigator.serial.requestPort();
+                await printer.connect(kind, handle);
+                showToast("Printer connected. Try a test print.", "success");
+            } catch (err) {
+                note = err.name === "NotFoundError" ? `No printer was chosen. If yours isn't listed, check its cable and power${kind === "usb" ? ", or try the other button" : ""}. You can also add it to this computer and use Print on the receipt.`
+                    : ["SecurityError", "NetworkError", "InvalidStateError"].includes(err.name) ? "The printer is in use by this computer or another program. Close that program or remove the printer from the computer's printer list, then connect again. Or leave it there and use Print on the receipt."
+                    : `Could not connect: ${err.message}`;
+            }
+            draw();
+        }));
+        on_("test", "click", async () => {
+            const ok = await printReceiptToDevice({ txId: `TEST-${Date.now()}`, receiptNo: "TEST", soldAt: new Date().toISOString(), items: [{ qty: 2, name: "Test item", price: 50 }], subtotal: 100, tax: 0, total: 100, paymentDetails: [{ method: "Cash", amount: 150 }] });
+            if (ok) showToast("Test receipt sent. If nothing prints, check the paper and the speed.", "success");
+        });
+        on_("drawer", "click", async () => {
+            try { await printer.write(DRAWER_PULSE); } catch (err) { showToast(`Drawer not opened. ${err.message}`, "error"); return; }
+            showToast("Open signal sent to the drawer.", "success");
+            addLogEntry("Cash drawer opened without a sale.");
+            // Opening the till without a sale is worth a record the owner can see.
+            if (getApiToken()) apiJson("/api/v1/audit", { method: "POST", body: JSON.stringify({ category: "DRAWER", severity: "WARN", action: `Cash drawer opened without a sale on ${REGISTER_ID}` }) });
+        });
+        on_("baud", "change", async e => {
+            s.baudRate = Number(e.target.value);
+            printer.save();
+            await printer.disconnect();
+            await printer.reconnect();
             draw();
         });
-        body.querySelector('[data-role="test"]').addEventListener("click", () => printReceiptToDevice({
-            txId: "TEST", soldAt: new Date().toISOString(), items: [{ qty: 1, name: "Test line", price: 1 }], subtotal: 1, tax: 0, total: 1, paymentDetails: []
-        }, { manual: true }));
-        body.querySelector('[data-role="drawer"]').addEventListener("click", () => printer.write(new Uint8Array([ESC, 0x70, 0x00, 0x19, 0xfa])).catch(err => showToast(err.message, "error")));
-        body.querySelector('[data-role="width"]').addEventListener("change", e => { s.width = Number(e.target.value); printer.save(); });
-        body.querySelector('[data-role="auto"]').addEventListener("change", e => { s.autoPrint = e.target.checked; printer.save(); });
-        body.querySelector('[data-role="kick"]').addEventListener("change", e => { s.drawer = e.target.checked; printer.save(); });
+        on_("width", "change", e => { s.width = Number(e.target.value); printer.save(); });
+        on_("auto", "change", e => { s.autoPrint = e.target.checked; printer.save(); });
+        on_("kick", "change", e => { s.drawer = e.target.checked; printer.save(); });
     };
+    printer.onChange = () => { if (dialog.open) draw(); };
     draw();
     if (!dialog.open) dialog.showModal();
 }
@@ -861,6 +1066,14 @@ window.addEventListener("DOMContentLoaded", () => {
     addMenuButton("online-orders-btn", "local_shipping", "Online orders", openOnlineOrders, { badge: "online-badge", hidden: true });
     updateFeatureVisibility();
     printer.reconnect();
+    if (printer.hasUsb()) {
+        navigator.usb.addEventListener("disconnect", e => printer.unplugged(e.device));
+        navigator.usb.addEventListener("connect", () => printer.reconnect());
+    }
+    if (printer.hasSerial()) {
+        navigator.serial.addEventListener("disconnect", e => printer.unplugged(e.target));
+        navigator.serial.addEventListener("connect", () => printer.reconnect());
+    }
 
     // When M-Pesa is set up, the Mobile Money button sends a prompt instead of recording a typed reference.
     const mobile = document.getElementById("pm-mobile");
@@ -879,7 +1092,7 @@ window.addEventListener("DOMContentLoaded", () => {
         btn.type = "button";
         btn.className = "h-12 px-4 border border-outline-variant rounded-xl text-sm font-semibold hover:bg-surface-container flex items-center gap-2";
         btn.innerHTML = `<span class="material-symbols-outlined">receipt_long</span> Printer`;
-        btn.addEventListener("click", () => lastReceipt ? printReceiptToDevice(lastReceipt, { manual: true }) : null);
+        btn.addEventListener("click", () => lastReceipt ? printReceiptToDevice(lastReceipt) : null);
         print.before(btn);
     }
     setInterval(refreshOnlineBadge, 60 * 1000);

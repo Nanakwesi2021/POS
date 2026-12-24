@@ -196,7 +196,7 @@ Still missing or unproven:
 
 - KRA eTIMS invoices (needed for VAT-registered sellers in Kenya).
 - Card payments are typed in, not confirmed by a processor.
-- M-Pesa has only been tested against a stand-in, not Safaricom. The receipt printer and the assistant haven't been tried for real.
+- M-Pesa has only been tested against a stand-in, not Safaricom. The assistant hasn't been tried for real. The receipt printer and cash drawer have been tested against a simulated USB and serial printer, not a real one.
 - Report days follow UTC, so a Kenyan shop's day starts at 3 am.
 - A deposit sale can't be cancelled once its shift is closed.
 - Alert limits (100) are far too low for shillings.
@@ -204,7 +204,8 @@ Still missing or unproven:
 ## Round 4: hosting several stores, and its controls
 
 - **One server, many stores.** Every row in the database belongs to one store, and every query names the store. Tokens carry the store id, and every request reads only that store's data. Live updates (SSE) and approvals are limited to the same store; a manager PIN from one store can't approve in another.
-- **Operators** (the people who host it) sign in to `platform.html` with an email and a 12+ character password (scrypt, throttled). They see counts and totals per store, never sales lines, customers or staff. Create one with `node server/manage.js add-operator you@example.com "Your name"` (password from `OMNIPOS_OPERATOR_PASSWORD` or a prompt). `node server/manage.js list-stores` lists stores.
+- **Operators** (the people who host it) sign in to `platform.html` with an email and a 12+ character password (scrypt, throttled). They see counts and totals per store, never sales lines, customers or staff. Create one with `node server/manage.js add-operator you@example.com "Your name"` (password from `OMNIPOS_OPERATOR_PASSWORD` or a prompt). `node server/manage.js list-stores` lists stores. `node server/manage.js reset-pin <store code>` gives a locked-out admin a new one-time PIN; it works while the server runs, signs that admin out everywhere and is written to the shop's audit log.
+- **PIN off, for setting up:** `node server/manage.js pin-off <store code>` lets registers on this computer open that shop as its admin without a PIN; `pin-on <store code>` ends it and those sessions. Anyone using the computer then has full access, and every action is recorded as that admin. It answers only requests made on this computer to a local address, needs the built-in database, and the server refuses to start with it on when `HOST`, `OMNIPOS_PUBLIC_URL` or `OMNIPOS_TRUST_PROXY` open it to others.
 - **New stores** start empty with one admin and a random 6-digit PIN shown once, which must be changed at first sign-in.
 - **Billing.** Stores are `trial`, `active`, `suspended` or `closed`, with a paid-until date and 7 days' grace. A suspended or expired store gets 402 on every request until the operator records a payment or reactivates it. Plans cap branches (Basic 1, Pro 3, Enterprise 50).
 - **Self-serve signup** is off unless `OMNIPOS_ALLOW_SIGNUP=1`, and then throttled.

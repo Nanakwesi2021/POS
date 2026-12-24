@@ -22,6 +22,14 @@
     <link rel="stylesheet" href="./fonts/fonts.css">
     
     <style>
+        /* Printing a receipt prints only the receipt, sized for the paper chosen in Receipt printer. */
+        #paper-receipt { display: none; }
+        @media print {
+            @page { margin: 3mm; }
+            body:has(> #paper-receipt) > *:not(#paper-receipt) { display: none !important; }
+            body:has(> #paper-receipt) { background: #fff; height: auto; overflow: visible; }
+            #paper-receipt { display: block; width: var(--paper); font-family: "IBM Plex Mono", monospace; font-size: calc(var(--paper) / var(--columns) / 0.6); line-height: 1.35; white-space: pre; color: #000; }
+        }
         body { 
             font-family: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
             color: #1C1B19;
@@ -143,6 +151,7 @@
                 <span id="status-indicator-dot" class="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)] animate-pulse"></span>
                 <span id="status-indicator-text" class="font-mono text-xs font-bold text-slate-700">Online</span>
             </div>
+            <button type="button" id="pin-off-pill" class="hidden bg-error-container text-on-error-container px-3 py-1.5 rounded-full text-xs font-bold" title="Anyone using this computer has full access to this shop. Click to switch shop.">PIN off</button>
         </div>
 
         <!-- Center: Global Quick Command / Product Search Bar -->
@@ -3856,7 +3865,14 @@
             };
         }
 
+        let finishedTxId = null;
+        let saleSaving = Promise.resolve(); // settles once the server has answered for the latest sale
+
         function finalizeTransaction() {
+            // Nothing to sell, or this sale is already done and its window has not been cleared yet.
+            if (state.cart.length === 0 || state.currentTxId === finishedTxId) return;
+            finishedTxId = state.currentTxId;
+            saleSaving = Promise.resolve();
             const totals = getOrderTotals();
 
             // Deduct stock levels in products state with live boundary capping
@@ -3897,7 +3913,7 @@
                 if (!getApiToken()) {
                     queueForLater();
                 } else {
-                    apiFetch("/api/v1/orders", { method: "POST", body: JSON.stringify(transactionRecord) })
+                    saleSaving = apiFetch("/api/v1/orders", { method: "POST", body: JSON.stringify(transactionRecord) })
                         .then(res => res.json().then(data => ({ ok: res.ok, data })))
                         .then(({ ok, data }) => {
                             if (ok && data.success) {
@@ -3962,10 +3978,11 @@
         // New sale click triggers
         // Escape closes the window too. The finished sale must be cleared either way: a second sale under
         // the same transaction id would be taken for a repeat of the first and never recorded.
-        elements.successDialog.addEventListener("close", startNewSale);
+        // The button clears it at once, because the browser delays the close event in a background window.
+        elements.successDialog.addEventListener("close", () => { if (state.currentTxId === finishedTxId) startNewSale(); });
 
         function startNewSale() {
-            if (elements.successDialog.open) { elements.successDialog.close(); return; } // closing it brings us back here
+            if (elements.successDialog.open) elements.successDialog.close();
             state.cart = [];
             state.currentCustomer = null;
             elements.customerNameDisplay.innerText = "Guest Checkout";
@@ -4160,8 +4177,9 @@
                     addLogEntry("Terminal unlocked.");
                     elements.lockDialog.close();
                 } else {
+                    elements.pinErrorMsg.textContent = unlockError;
                     elements.pinErrorMsg.classList.remove("invisible");
-                    addLogEntry("WARN: Wrong PIN on the lock screen.");
+                    addLogEntry(`WARN: Sign-in refused: ${unlockError}`);
                 }
             });
         }
@@ -4354,8 +4372,7 @@
 
             // Receipt buttons
             elements.receiptPrintBtn.addEventListener("click", () => {
-                addLogEntry("MOCK THERMAL PRINT SIGNAL EMITTED.");
-                window.print();
+                if (lastReceipt) printReceiptOnPaper(lastReceipt);
             });
             elements.receiptNewSaleBtn.addEventListener("click", startNewSale);
 
@@ -5808,7 +5825,7 @@
                             document.getElementById("role-switcher-modal").close();
                             showToast(`Signed in as ${state.settings.userProfile.name} (${state.settings.userProfile.role})`, "success");
                         } else {
-                            showToast("Invalid security PIN. Access denied.", "error");
+                            showToast(unlockError, "error");
                         }
                     });
                 });
