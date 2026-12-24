@@ -12,11 +12,13 @@ const { cents, dollars, cleanText, uid } = require('../util');
 const { encryptSecret, decryptSecret } = require('../security');
 
 const SECRET_FIELDS = ['consumerKey', 'consumerSecret', 'passkey'];
+const { LIVE, between, centsOf } = require('../storage/sql');
+
 const INTENT_TTL_MS = 30 * 60 * 1000;
 
 const methods = {
     paymentConfig(provider = 'mpesa') {
-        const raw = (this.data.paymentSettings || {})[provider];
+        const raw = (this.state.paymentSettings || {})[provider];
         if (!raw) return null;
         const cfg = { ...raw };
         SECRET_FIELDS.forEach(k => { cfg[k] = decryptSecret(raw[k]); });
@@ -25,7 +27,7 @@ const methods = {
 
     /** Settings as the Admin screen sees them: secrets show only whether they are set. */
     publicPaymentSettings() {
-        const raw = (this.data.paymentSettings || {}).mpesa || {};
+        const raw = (this.state.paymentSettings || {}).mpesa || {};
         const view = { enabled: false, environment: 'sandbox', type: 'paybill', shortcode: '', till: '', requireConfirmation: true, ...raw };
         SECRET_FIELDS.forEach(k => { view[k] = raw[k] ? '••••••' : ''; view[`${k}Set`] = Boolean(raw[k]); });
         return { mpesa: view };
@@ -33,8 +35,8 @@ const methods = {
 
     updatePaymentSettings(input, actor) {
         const m = (input && input.mpesa) || {};
-        this.data.paymentSettings = this.data.paymentSettings || {};
-        const cur = this.data.paymentSettings.mpesa || {};
+        this.state.paymentSettings = this.state.paymentSettings || {};
+        const cur = this.state.paymentSettings.mpesa || {};
         const next = { ...cur };
         if (m.enabled !== undefined) next.enabled = Boolean(m.enabled);
         if (m.environment !== undefined) {
@@ -61,25 +63,19 @@ const methods = {
         if (next.enabled && (!next.shortcode || SECRET_FIELDS.some(k => !next[k]))) {
             throw new HttpError(400, 'Fill in the shortcode, consumer key, consumer secret and passkey before turning M-Pesa on');
         }
-        this.data.paymentSettings.mpesa = next;
-        this.addAuditLog('CONFIG', `M-Pesa settings updated (${next.enabled ? 'on' : 'off'}, ${next.environment || 'sandbox'})`, actor, 'WARN', false);
-        this.save();
+        this.state.paymentSettings.mpesa = next;
+        this.addAuditLog('CONFIG', `M-Pesa settings updated (${next.enabled ? 'on' : 'off'}, ${next.environment || 'sandbox'})`, actor, 'WARN');
         return this.publicPaymentSettings();
     },
 
     mpesaRequired() {
-        const s = (this.data.paymentSettings || {}).mpesa;
+        const s = (this.state.paymentSettings || {}).mpesa;
         return Boolean(s && s.enabled && s.requireConfirmation !== false);
     },
 
     // ------------------------------------------------------------ intents
-    intents() {
-        if (!Array.isArray(this.data.paymentIntents)) this.data.paymentIntents = [];
-        return this.data.paymentIntents;
-    },
-
-    getIntent(id) {
-        return this.intents().find(i => i.id === id || i.checkoutRequestId === id) || null;
+    async getIntent(id) {
+        return this.table('paymentIntents').first('id = ? OR checkout_request_id = ?', [id, id]);
     },
 
     publicIntent(i) {
@@ -95,17 +91,14 @@ const methods = {
             reference: cleanText(reference, 40), callbackToken: crypto.randomBytes(24).toString('hex'),
             createdAt: new Date().toISOString(), createdBy: actor, checkoutRequestId: null, receipt: null, usedBy: null, description: ''
         };
-        this.intents().unshift(intent);
-        if (this.data.paymentIntents.length > 20000) this.data.paymentIntents.length = 20000;
-        this.save();
-        return intent;
+        return this.table('paymentIntents').add(intent);
     },
 
     /** Records the provider's answer. Amount must match what was asked for. */
     settleIntent(intent, { success, description, amount, receipt }, source) {
         if (intent.status === 'confirmed') {
             // A status check confirms without a receipt number; the callback brings it later.
-            if (success && receipt && !intent.receipt) { intent.receipt = cleanText(receipt, 40); this.save(); }
+            if (success && receipt && !intent.receipt) { intent.receipt = cleanText(receipt, 40); }
             return intent;
         }
         // Money that arrives after a prompt was cancelled, timed out or seemed to fail is still money.
@@ -125,66 +118,72 @@ const methods = {
         }
         intent.settledAt = new Date().toISOString();
         intent.settledBy = source;
-        this.addAuditLog('FINANCIAL', `M-Pesa ${intent.id} ${intent.status}${intent.receipt ? ` (${intent.receipt})` : ''} via ${source}`, 'SYSTEM', intent.status === 'confirmed' ? 'INFO' : 'WARN', false);
-        this.save();
+        this.addAuditLog('FINANCIAL', `M-Pesa ${intent.id} ${intent.status}${intent.receipt ? ` (${intent.receipt})` : ''} via ${source}`, 'SYSTEM', intent.status === 'confirmed' ? 'INFO' : 'WARN');
         return intent;
     },
 
-    expireIntents() {
+    async expireIntents() {
         const cutoff = Date.now() - INTENT_TTL_MS;
-        this.intents().forEach(i => {
-            if (i.status === 'pending' && Date.parse(i.createdAt) < cutoff) { i.status = 'expired'; i.description = 'No answer from the customer'; }
+        (await this.table('paymentIntents').where("status = 'pending'")).forEach(i => {
+            if (Date.parse(i.createdAt) < cutoff) { i.status = 'expired'; i.description = 'No answer from the customer'; }
         });
     },
 
     /** Checks Mobile Money payments against confirmed intents (when the store requires it). */
-    checkIntents(list, { offline = false } = {}) {
+    async checkIntents(list, { offline = false } = {}) {
         const mm = list.filter(p => p.method === 'Mobile Money');
         if (!mm.length || !this.mpesaRequired()) return;
         if (offline) return; // flagged in markIntentsUsed
         const seen = new Set();
-        mm.forEach(p => {
-            const intent = p.reference && this.getIntent(p.reference);
+        for (const p of mm) {
+            const intent = p.reference && await this.getIntent(p.reference);
             if (!intent || intent.status !== 'confirmed') throw new HttpError(409, 'Mobile Money must be confirmed by M-Pesa first. Send the prompt to the customer\'s phone.', { code: 'PAYMENT_NOT_CONFIRMED' });
             if (intent.usedBy) throw new HttpError(409, `M-Pesa payment ${intent.receipt || intent.id} is already used on ${intent.usedBy}`);
             if (seen.has(intent.id)) throw new HttpError(409, 'The same M-Pesa payment is listed twice');
             seen.add(intent.id);
             if (cents(p.amount) > intent.amount * 100) throw new HttpError(409, `M-Pesa confirmed ${intent.amount}, less than ${p.amount}`);
             p.reference = intent.id;
-        });
+        }
     },
 
-    markIntentsUsed(list, receiptNo, { offline = false, actor = 'SYSTEM' } = {}) {
-        list.filter(p => p.method === 'Mobile Money').forEach(p => {
-            const intent = p.reference && this.getIntent(p.reference);
+    async markIntentsUsed(list, receiptNo, { offline = false, actor = 'SYSTEM' } = {}) {
+        for (const p of list.filter(x => x.method === 'Mobile Money')) {
+            const intent = p.reference && await this.getIntent(p.reference);
             if (intent && intent.status === 'confirmed' && !intent.usedBy) {
                 intent.usedBy = receiptNo;
                 p.confirmation = intent.receipt;
             } else if (offline && this.mpesaRequired()) {
                 this.raiseAlert('payment', `Offline sale ${receiptNo} recorded ${p.amount} Mobile Money with no M-Pesa confirmation`, actor, receiptNo);
             }
-        });
+        }
     },
 
     /**
      * Matches what the registers recorded with what providers confirmed: confirmed money with
      * no sale, Mobile Money sales with no confirmation, and totals per method.
      */
-    reconciliation({ from, to }) {
+    async reconciliation({ from, to }) {
         const inRange = iso => (!from || iso.slice(0, 10) >= from) && (!to || iso.slice(0, 10) <= to);
-        const orders = this.data.orders.filter(o => !['voided', 'cancelled'].includes(o.status));
+        // A sale's last payment can't be before the range, nor the sale itself after it.
+        const paid = between('last_paid_day', from, null);
+        const payments = await this.table('orders').sql(`
+            SELECT p.day, p.method, sum(p.amount) AS amount, json_agg(json_build_object('receiptNo', receipt_no, 'at', p.at, 'amount', p.amount / 100, 'reference', p.reference) ORDER BY ord DESC)
+                FILTER (WHERE p.method = 'Mobile Money' AND p.confirmation IS NULL) AS unconfirmed
+            FROM orders, LATERAL (SELECT coalesce(x->>'at', doc->>'soldAt') AS at, left(coalesce(x->>'at', doc->>'soldAt'), 10) AS day, x->>'method' AS method,
+                ${centsOf("x->>'amount'")} AS amount, x->>'reference' AS reference, nullif(x->>'confirmation', '') AS confirmation FROM json_array_elements(doc->'payments') x) p
+            WHERE store_id = $1 AND ${LIVE} AND ${paid.sql} GROUP BY 1, 2 ORDER BY 1 DESC`, paid.params);
         const recorded = {};
         const unconfirmed = [];
-        orders.forEach(o => o.payments.forEach(p => {
-            if (!inRange(p.at || o.soldAt)) return;
-            recorded[p.method] = (recorded[p.method] || 0) + cents(p.amount);
-            if (p.method === 'Mobile Money' && !p.confirmation) unconfirmed.push({ receiptNo: o.receiptNo, at: p.at || o.soldAt, amount: p.amount, reference: p.reference || null });
-        }));
-        const confirmed = this.intents().filter(i => i.status === 'confirmed' && inRange(i.settledAt || i.createdAt));
+        payments.filter(p => inRange(p.day)).forEach(p => {
+            recorded[p.method] = (recorded[p.method] || 0) + Number(p.amount);
+            unconfirmed.push(...(p.unconfirmed || []));
+        });
+        const settled = between('settled_day', from, to);
+        const confirmed = await this.table('paymentIntents').where(`status = 'confirmed' AND ${settled.sql}`, settled.params);
         const unmatched = confirmed.filter(i => !i.usedBy);
-        const refunds = this.data.refunds.filter(r => inRange(r.createdAt));
-        const refundsByMethod = {};
-        refunds.forEach(r => { refundsByMethod[r.method] = (refundsByMethod[r.method] || 0) + cents(r.amount); });
+        const refunded = between('created_day', from, to);
+        const refundsByMethod = Object.fromEntries((await this.table('refunds').sql(`SELECT doc->>'method' AS method, sum(${centsOf("doc->>'amount'")}) AS amount
+            FROM refunds WHERE store_id = $1 AND ${refunded.sql} GROUP BY 1`, refunded.params)).map(r => [r.method, Number(r.amount)]));
         return {
             from: from || null, to: to || null,
             recordedByMethod: Object.fromEntries(Object.entries(recorded).map(([k, v]) => [k, dollars(v)])),

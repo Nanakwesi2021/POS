@@ -1,22 +1,19 @@
 /*
- * Multi-store hosting. Each store (tenant) has its own data file, so one store's data can
- * never be read through another store's session. The platform registry (platform.json)
- * lists the stores with their subscription status, and the operators who run the service.
+ * Multi-store hosting. Each store (tenant) has its own rows, and every query names the store, so one
+ * store's data can never be read through another store's session. This file looks after the list of
+ * stores with their subscriptions, and the operators who run the service.
  */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const storage = require('./storage');
+const { insertStore, encode } = require('./storage/unit');
+const { LIVE, centsOf } = require('./storage/sql');
 const { DATA_DIR, hashSecret, verifySecret } = require('./security');
 const { HttpError } = require('./errors');
-const { PosDatabase } = require('./db');
-const { cleanText, today, addDays } = require('./util');
-const { SEED_USERS } = require('./seed');
+const { cleanText, dollars, today, addDays } = require('./util');
+const { SEED_USERS, demoStore, emptyStore } = require('./seed');
 
-const PLATFORM_FILE = path.join(DATA_DIR, 'platform.json');
-const LEGACY_FILE = process.env.OMNIPOS_DB_FILE || path.join(DATA_DIR, 'pos_database.json');
-const BACKUP_DIR = path.join(DATA_DIR, 'backups');
-const START_BACKUPS_KEPT = 14;
-const START_BACKUP = /^start-.*\.json$/;
 const GRACE_DAYS = 7;
 const TRIAL_DAYS = 14;
 const STATUSES = ['trial', 'active', 'suspended', 'closed'];
@@ -26,59 +23,42 @@ const PLANS = {
     enterprise: { label: 'Enterprise', branches: 50 }
 };
 
-let platform = null;
-let platformStamp = 0; // when platform.json was last read or written here
-const stampOf = () => fs.statSync(PLATFORM_FILE).mtimeMs;
-const open = new Map(); // store id -> PosDatabase
+/** Files from before the data moved into PostgreSQL. */
+const OLD_FILES = [path.join(DATA_DIR, 'platform.json'), process.env.OMNIPOS_DB_FILE || path.join(DATA_DIR, 'pos_database.json')];
 
-function savePlatform() {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${PLATFORM_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(platform, null, 2), { encoding: 'utf8', mode: 0o600, flush: true });
-    fs.renameSync(tmp, PLATFORM_FILE);
-    platformStamp = stampOf();
-}
-
-function load() {
-    // manage.js may add an operator while the server runs: pick that up instead of overwriting it.
-    // If the file has gone missing, what is in memory is the only copy: keep it.
-    if (platform && (!fs.existsSync(PLATFORM_FILE) || stampOf() === platformStamp)) return platform;
-    if (fs.existsSync(PLATFORM_FILE)) {
-        platformStamp = stampOf();
-        platform = JSON.parse(fs.readFileSync(PLATFORM_FILE, 'utf8'));
-        return platform;
+/** Connects to the database. A new, empty one gets its first store. */
+async function init(options) {
+    await storage.connect(options);
+    try {
+        if ((await listStores()).length) return;
+        if (OLD_FILES.some(f => fs.existsSync(f))) {
+            throw new Error('Your shops are still in the old data files and the database is empty. Run "npm run db:import" to copy them in, then start again. The old files are not changed.');
+        }
+        const first = { id: 'main', code: 'MAIN', name: 'Main store', status: 'active', plan: 'enterprise', paidUntil: null, trialEndsOn: null,
+            monthlyFee: 0, owner: {}, createdAt: new Date().toISOString(), payments: [] };
+        const contents = demoStore();
+        first.name = contents.state.store.name;
+        await storage.transaction(client => insertStore(client, { store: first, ...contents })).catch(err => {
+            if (err.code !== '23505') throw err; // another server got there first
+        });
+    } catch (err) {
+        await storage.close();
+        throw err;
     }
-    // First start: the existing single-store database becomes the first store.
-    platform = { version: 1, operators: [], stores: [], counters: { store: 0 } };
-    const first = { id: 'main', code: 'MAIN', name: 'Main store', status: 'active', plan: 'enterprise', paidUntil: null, trialEndsOn: null,
-        monthlyFee: 0, owner: {}, file: path.relative(DATA_DIR, LEGACY_FILE), createdAt: new Date().toISOString(), payments: [] };
-    platform.stores.push(first);
-    savePlatform();
-    const db = storeDb(first);
-    first.name = db.getStore().name || first.name;
-    savePlatform();
-    return platform;
 }
 
-function storeDb(store) {
-    if (!open.has(store.id)) {
-        const file = path.isAbsolute(store.file) ? store.file : path.join(DATA_DIR, store.file);
-        open.set(store.id, new PosDatabase(file));
-    }
-    return open.get(store.id);
+const docs = result => result.rows.map(r => r.doc);
+
+async function listStores() {
+    return docs(await storage.query('SELECT doc FROM stores ORDER BY ord'));
 }
 
-function listStores() {
-    return load().stores;
+async function getStore(id) {
+    return docs(await storage.query('SELECT doc FROM stores WHERE id = $1', [id]))[0] || null;
 }
 
-function getStore(id) {
-    return load().stores.find(s => s.id === id) || null;
-}
-
-function findByCode(code) {
-    const wanted = String(code || '').trim().toUpperCase();
-    return load().stores.find(s => s.code === wanted) || null;
+async function findByCode(code) {
+    return docs(await storage.query('SELECT doc FROM stores WHERE code = $1', [String(code || '').trim().toUpperCase()]))[0] || null;
 }
 
 /** The date after which the store stops working (paid or trial end plus grace), or null for no limit. */
@@ -109,13 +89,13 @@ function assertCanTrade(store) {
 }
 
 /** Store chosen at sign-in: by code, or the only store when there is just one. */
-function resolveForSignIn(code) {
+async function resolveForSignIn(code) {
     if (code) {
-        const store = findByCode(code);
+        const store = await findByCode(code);
         if (!store) throw new HttpError(404, 'No store with that code', { code: 'STORE_NOT_FOUND' });
         return store;
     }
-    const usable = listStores().filter(s => s.status !== 'closed');
+    const usable = (await listStores()).filter(s => s.status !== 'closed');
     if (usable.length === 1) return usable[0];
     throw new HttpError(400, 'Enter your store code', { code: 'STORE_REQUIRED' });
 }
@@ -126,11 +106,11 @@ function publicStore(store) {
         paidUntil: store.paidUntil, trialEndsOn: store.trialEndsOn, daysLeft: state.daysLeft ?? null, overdue: Boolean(state.overdue) };
 }
 
-function newCode(name) {
+async function newCode(name) {
     const base = String(name).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'STORE';
     for (let i = 0; i < 50; i++) {
         const code = `${base}${crypto.randomInt(100, 1000)}`;
-        if (!findByCode(code)) return code;
+        if (!await findByCode(code)) return code;
     }
     throw new HttpError(500, 'Could not pick a store code');
 }
@@ -144,20 +124,19 @@ function randomPin() {
 }
 
 /** Creates a store with an empty catalog and one admin who must change the one-time PIN. */
-function createStore(input, by) {
-    load();
+async function createStore(input, by) {
     const name = cleanText(input.name, 120);
     if (!name) throw new HttpError(400, 'Store name is required');
     const ownerName = cleanText(input.ownerName, 120);
     if (!ownerName) throw new HttpError(400, 'Owner name is required');
     const plan = PLANS[input.plan] ? input.plan : 'basic';
-    const code = input.code ? String(input.code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) : newCode(name);
+    const code = input.code ? String(input.code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) : await newCode(name);
     if (code.length < 3) throw new HttpError(400, 'Store code must be 3 to 12 letters or digits');
-    if (findByCode(code)) throw new HttpError(409, 'That store code is taken');
+    if (await findByCode(code)) throw new HttpError(409, 'That store code is taken');
     if (input.paidUntil && !/^\d{4}-\d{2}-\d{2}$/.test(input.paidUntil)) throw new HttpError(400, 'Paid-until must be YYYY-MM-DD');
     const trial = input.trial !== false;
-    platform.counters.store += 1;
-    const id = `st${String(platform.counters.store).padStart(5, '0')}${crypto.randomBytes(3).toString('hex')}`;
+    const { rows: [{ n }] } = await storage.query("SELECT nextval('store_number') AS n");
+    const id = `st${String(n).padStart(5, '0')}${crypto.randomBytes(3).toString('hex')}`;
     const store = {
         id, code, name, plan,
         status: trial ? 'trial' : 'active',
@@ -165,22 +144,28 @@ function createStore(input, by) {
         paidUntil: trial ? null : (input.paidUntil || addDays(today(), 30)),
         monthlyFee: Math.max(0, Number(input.monthlyFee) || 0),
         owner: { name: ownerName, email: cleanText(input.ownerEmail, 120), phone: cleanText(input.ownerPhone, 30) },
-        file: path.join('stores', `${id}.json`),
         createdAt: new Date().toISOString(), createdBy: by, payments: []
     };
     const adminPin = randomPin();
-    const db = new PosDatabase(path.join(DATA_DIR, store.file), {
-        fresh: { storeName: name, currency: input.currency, taxRate: input.taxRate, adminName: ownerName, adminEmail: store.owner.email, adminPin }
+    const contents = emptyStore({ storeName: name, currency: input.currency, taxRate: input.taxRate, adminName: ownerName, adminEmail: store.owner.email, adminPin });
+    await storage.transaction(client => insertStore(client, { store, ...contents })).catch(err => {
+        throw err.code === '23505' ? new HttpError(409, 'That store code is taken') : err;
     });
-    open.set(id, db);
-    platform.stores.push(store);
-    savePlatform();
     return { store, adminPin };
 }
 
-function updateStore(id, input) {
-    const store = getStore(id);
-    if (!store) throw new HttpError(404, 'Store not found');
+/** Changes a store's hosting record, one change at a time. */
+function change(id, fn) {
+    return storage.transaction(async client => {
+        const [store] = docs(await client.query('SELECT doc FROM stores WHERE id = $1 FOR UPDATE', [id]));
+        if (!store) throw new HttpError(404, 'Store not found');
+        fn(store);
+        await client.query('UPDATE stores SET doc = $2 WHERE id = $1', [id, encode(store)]);
+        return store;
+    });
+}
+
+const updateStore = (id, input) => change(id, store => {
     if (input.name !== undefined) {
         const name = cleanText(input.name, 120);
         if (!name) throw new HttpError(400, 'Store name is required');
@@ -201,14 +186,10 @@ function updateStore(id, input) {
     }
     if (input.monthlyFee !== undefined) store.monthlyFee = Math.max(0, Number(input.monthlyFee) || 0);
     if (input.note !== undefined) store.note = cleanText(input.note, 500);
-    savePlatform();
-    return store;
-}
+});
 
 /** Records a subscription payment and moves paid-until forward by whole months. */
-function recordPayment(id, input, by) {
-    const store = getStore(id);
-    if (!store) throw new HttpError(404, 'Store not found');
+const recordPayment = (id, input, by) => change(id, store => {
     const months = Math.round(Number(input.months));
     if (!(months >= 1 && months <= 36)) throw new HttpError(400, 'Months must be 1 to 36');
     const amount = Number(input.amount);
@@ -220,101 +201,56 @@ function recordPayment(id, input, by) {
     if (store.status === 'trial' || store.status === 'suspended') store.status = 'active';
     store.trialEndsOn = null;
     store.payments.unshift({ at: new Date().toISOString(), amount, months, reference: cleanText(input.reference, 80), by, paidUntil: store.paidUntil });
-    savePlatform();
-    return store;
-}
+});
 
-function usage(store) {
-    const db = storeDb(store);
-    const since = addDays(today(), -30);
-    const orders = db.data.orders.filter(o => !['voided', 'cancelled'].includes(o.status));
-    const recent = orders.filter(o => o.soldAt.slice(0, 10) >= since);
-    const last = db.data.auditLogs[0];
-    return {
-        products: db.data.products.filter(p => p.active).length,
-        staff: db.data.users.filter(u => u.status === 'Active').length,
-        branches: (db.data.branches || []).filter(b => b.active !== false).length || 1,
-        orders: orders.length,
-        sales30d: Math.round(recent.reduce((s, o) => s + o.total, 0) * 100) / 100,
-        lastActivity: last ? last.timestamp : null
-    };
+/** Counts for the hosting console, by store id. Operators never see more of a store than this. */
+async function usage() {
+    const count = (table, test) => `(SELECT count(*) FROM ${table} WHERE store_id = s.id AND ${test})`;
+    const rows = await storage.transaction(async client => (await client.query(`
+        SELECT s.id, ${count('products', "(doc->>'active')::boolean")} AS products, ${count('users', "doc->>'status' = 'Active'")} AS staff,
+            ${count('branches', "coalesce((doc->>'active')::boolean, true)")} AS branches, ${count('orders', LIVE)} AS orders,
+            (SELECT sum(${centsOf("doc->>'total'")}) FROM orders WHERE store_id = s.id AND ${LIVE} AND sold_day >= $1) AS sales,
+            (SELECT doc->>'timestamp' FROM audit_logs WHERE store_id = s.id ORDER BY ord DESC LIMIT 1) AS last
+        FROM stores s`, [addDays(today(), -30)])).rows);
+    return new Map(rows.map(r => [r.id, {
+        products: Number(r.products), staff: Number(r.staff), branches: Number(r.branches), orders: Number(r.orders),
+        sales30d: dollars(Number(r.sales || 0)), lastActivity: r.last
+    }]));
 }
 
 // ---- operators (people who run the hosting service) ----
 
-function addOperator(email, name, password) {
-    load();
+async function addOperator(email, name, password) {
     const clean = cleanText(email, 120).toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)) throw new HttpError(400, 'A valid email is required');
     if (String(password || '').length < 12) throw new HttpError(400, 'Operator passwords must be at least 12 characters');
-    const existing = platform.operators.find(o => o.email === clean);
-    if (existing) {
-        existing.passwordHash = hashSecret(password);
-        existing.tokenVersion = (existing.tokenVersion || 0) + 1;
-    } else {
-        platform.operators.push({ id: `OP-${crypto.randomBytes(4).toString('hex')}`, email: clean, name: cleanText(name, 120) || clean,
-            passwordHash: hashSecret(password), tokenVersion: 0, createdAt: new Date().toISOString() });
-    }
-    savePlatform();
-    return platform.operators.find(o => o.email === clean);
+    const op = await findOperator('email', clean) || { id: `OP-${crypto.randomBytes(4).toString('hex')}`, email: clean, name: cleanText(name, 120) || clean, tokenVersion: -1, createdAt: new Date().toISOString() };
+    op.passwordHash = hashSecret(password);
+    op.tokenVersion = (op.tokenVersion || 0) + 1; // a new password signs out old sessions
+    await storage.query('INSERT INTO operators (id, email, doc) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET doc = excluded.doc', [op.id, op.email, encode(op)]);
+    return op;
 }
 
-function verifyOperator(email, password) {
-    const op = load().operators.find(o => o.email === String(email || '').trim().toLowerCase());
+async function findOperator(column, value) {
+    return docs(await storage.query(`SELECT doc FROM operators WHERE ${column} = $1`, [value]))[0] || null;
+}
+
+async function verifyOperator(email, password) {
+    const op = await findOperator('email', cleanText(email, 120).toLowerCase());
     // Hash anyway so a missing account takes as long as a wrong password.
     const ok = verifySecret(password, op ? op.passwordHash : 'scrypt$00$00');
     return ok && op ? op : null;
 }
 
-function getOperator(id) {
-    return load().operators.find(o => o.id === id) || null;
-}
-
-/** Copies one data file into its backup folder unless the newest startup copy is already the same. */
-function backupFile(file) {
-    const dir = path.join(BACKUP_DIR, path.basename(file, '.json'));
-    fs.mkdirSync(dir, { recursive: true });
-    const copies = () => fs.readdirSync(dir).filter(f => START_BACKUP.test(f)).sort().reverse();
-    const content = fs.readFileSync(file);
-    const [newest] = copies();
-    if (newest && content.equals(fs.readFileSync(path.join(dir, newest)))) return false;
-    const target = path.join(dir, `start-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-    fs.writeFileSync(`${target}.tmp`, content, { mode: 0o600 });
-    fs.renameSync(`${target}.tmp`, target);
-    copies().slice(START_BACKUPS_KEPT).forEach(f => fs.unlinkSync(path.join(dir, f)));
-    return true;
-}
-
-/**
- * Run once at startup, before any request can change data: copies the store list and every
- * store. A problem with one store is reported and never stops the others or the server.
- */
-function backupAll() {
-    const result = { saved: [], unchanged: [], missing: [], failed: [] };
-    const files = [{ name: 'store list', file: PLATFORM_FILE }, ...listStores().map(s => ({ name: s.code, file: path.resolve(DATA_DIR, s.file) }))];
-    files.forEach(({ name, file }) => {
-        try {
-            if (!fs.existsSync(file)) result.missing.push(name);
-            else (backupFile(file) ? result.saved : result.unchanged).push(name);
-        } catch (err) {
-            result.failed.push(`${name} (${err.message})`);
-        }
-    });
-    return result;
-}
+const getOperator = id => findOperator('id', id);
 
 /** Stores where someone still has a PIN from seed.js, which anyone can read in the source code. */
-function storesWithDefaultPins() {
-    return listStores().filter(s => storeDb(s).data.users.some(u => u.mustChangePin && u.status === 'Active' && SEED_USERS.some(d => verifySecret(d.pin, u.pinHash)))).map(s => s.code);
-}
-
-/** For tests: forget cached state so a fresh data directory is read. */
-function reset() {
-    platform = null;
-    open.clear();
+async function storesWithDefaultPins() {
+    const { rows } = await storage.query("SELECT s.code, u.doc->>'pinHash' AS hash FROM users u JOIN stores s ON s.id = u.store_id WHERE u.doc->>'status' = 'Active' AND (u.doc->>'mustChangePin')::boolean ORDER BY s.ord");
+    return [...new Set(rows.filter(r => SEED_USERS.some(d => verifySecret(d.pin, r.hash))).map(r => r.code))];
 }
 
 module.exports = {
-    PLANS, STATUSES, GRACE_DAYS, load, listStores, getStore, findByCode, storeDb, resolveForSignIn, assertCanTrade,
-    billingState, publicStore, createStore, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, backupAll, storesWithDefaultPins, reset
+    PLANS, STATUSES, GRACE_DAYS, OLD_FILES, init, listStores, getStore, findByCode, resolveForSignIn, assertCanTrade,
+    billingState, publicStore, createStore, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, storesWithDefaultPins
 };

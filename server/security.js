@@ -111,42 +111,6 @@ function decryptSecret(stored) {
     return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
 }
 
-// ---- Brute-force throttling for PIN / password attempts ----
-
-// Failures are not forgiven by a success: otherwise someone could guess four times, sign in as
-// themselves, and carry on forever. Each further lock lasts twice as long, up to an hour.
-const attempts = new Map(); // key -> { count, lockedUntil, first, locks }
-const MAX_ATTEMPTS = 5;
-const WINDOW_MS = 15 * 60 * 1000;
-const LOCK_MS = 5 * 60 * 1000;
-const MAX_LOCK_MS = 60 * 60 * 1000;
-const FORGET_LOCKS_MS = 6 * 60 * 60 * 1000;
-const MAX_TRACKED = 50000;
-
-function isLocked(key) {
-    const entry = attempts.get(key);
-    return Boolean(entry && entry.lockedUntil > Date.now());
-}
-
-/** Counts a failed attempt. Returns true when this one locked the key. */
-function recordFailure(key, max = MAX_ATTEMPTS) {
-    const now = Date.now();
-    if (attempts.size > MAX_TRACKED) {
-        for (const [k, a] of attempts) if (a.lockedUntil < now && now - a.first > WINDOW_MS) attempts.delete(k);
-    }
-    const old = attempts.get(key);
-    const locks = old && now - Math.max(old.first, old.lockedUntil) < FORGET_LOCKS_MS ? old.locks : 0;
-    const entry = old && now - old.first <= WINDOW_MS ? old : { count: 0, first: now, lockedUntil: 0, locks };
-    attempts.set(key, entry);
-    entry.count += 1;
-    if (entry.count < max) return false;
-    entry.locks += 1;
-    entry.lockedUntil = now + Math.min(MAX_LOCK_MS, LOCK_MS * 2 ** (entry.locks - 1));
-    entry.first = entry.lockedUntil; // a fresh window starts when the lock ends
-    entry.count = 0;
-    return true;
-}
-
 /**
  * The caller's address. Behind a proxy every request comes from the proxy, so set
  * OMNIPOS_TRUST_PROXY to the number of proxies in front (usually 1): the address that many
@@ -162,7 +126,9 @@ function clientKey(req) {
 }
 
 // ---- Request rate limits (fixed one-minute windows) ----
+// Kept in memory, so with several servers each one allows this much. Sign-in limits are shared: see limits.js.
 
+const MAX_TRACKED = 50000;
 const windows = new Map(); // key -> { start, count }
 
 /** Counts one use of key and returns false once it passes max within the window. */
@@ -175,27 +141,13 @@ function withinRate(key, max, windowMs = 60 * 1000) {
     return w.count <= max;
 }
 
-// ---- Single-use approvals ----
-
-const usedApprovals = new Map(); // approval id -> expiry
-const approvalUsed = id => usedApprovals.has(id);
-function useApproval(id, exp) {
-    const now = Date.now();
-    for (const [k, until] of usedApprovals) if (until < now) usedApprovals.delete(k);
-    usedApprovals.set(id, exp);
-}
-
 module.exports = {
     hashSecret,
     verifySecret,
     issueToken,
     verifyToken,
     hasRole,
-    isLocked,
-    recordFailure,
     withinRate,
-    approvalUsed,
-    useApproval,
     pinLookup,
     isCurrentLookup,
     clientKey,

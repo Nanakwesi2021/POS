@@ -3,10 +3,12 @@
   "scripts": {
     "start": "node server/server.js",
     "test": "node server/test.js",
-    "build:css": "tailwindcss -c tailwind.config.js -i tailwind.input.css -o hybrid_cloud_pos_system/styles.css --minify"
+    "build:css": "tailwindcss -c tailwind.config.js -i tailwind.input.css -o hybrid_cloud_pos_system/styles.css --minify",
+    "db:import": "node server/db-import.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0"
+    "@anthropic-ai/sdk": "^1.25.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@tailwindcss/container-queries": "^0.1.1",

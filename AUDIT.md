@@ -87,9 +87,63 @@ Updated after round 4. Struck items are done.
 2. **Fiscal and tax compliance.** Kenya requires KRA eTIMS invoices for VAT-registered sellers. Needs KRA registration and an eTIMS integrator or OSCU/VSCU device; not built.
 3. ~~Hardware.~~ Round 4: ESC/POS receipt printing over USB/serial (Chrome/Edge) with cash drawer kick. Keyboard-wedge scanners already worked.
 4. ~~Customers on the server.~~ Done in round 3; this note was out of date.
-5. **Database.** Each store now has its own JSON file with a daily backup and a copy at every server start if anything changed (14 of each kept). To restore one, stop the server and copy it from `backups/<store file>/` over the store's file. That is fine for a handful of stores on one server. Past that, move to PostgreSQL and ship backups off the machine.
+5. ~~Database.~~ Done in round 7: PostgreSQL. Backups still need copying off the machine.
 6. **HTTPS and hosting.** See "Hosting several stores" below.
 7. ~~Tailwind build (O3) and a Content-Security-Policy (O5).~~ Done in round 6.
+
+## Round 7: PostgreSQL (2026-12-23)
+
+Store data moved from JSON files into PostgreSQL 16. Each kind of record has its own table: the whole record, plus the values it is looked up by.
+
+- **All or nothing.** Each sale, refund, payment or approval is one transaction. If any part fails, none of it is kept. A sale sent twice is recorded once.
+- **Shops don't wait for each other.** A change locks only its own shop. Reports and product lists don't wait for sales.
+- **Nothing is dropped any more.** The old limits on audit entries, stock movements, alerts and payments are gone.
+- **Shared between servers:** sign-in limits, used approvals and live updates are in the database.
+- **Still counted per server:** the general request limit and the M-Pesa prompt limit. With several servers, each allows that much. Running several servers at once hasn't been tested.
+
+### Speed
+
+Measured on this Mac through the web address, waiting for the disk on every save; one store with 1,000 products.
+
+| With 100,000 past sales | Before | Now |
+| --- | --- | --- |
+| One sale | 646 ms | 24 ms |
+| Gift card sale | 1,638 ms | 23 ms |
+| Refund | not measured | 25 ms |
+| 30-day report | not measured | 0.17 s |
+| All-time report | not measured | 1.9 s |
+| Checking the whole audit log | not measured | 0.9 s |
+| Server memory | 986 MB | 177 MB (422 MB after exporting every sale) |
+
+- A sale takes the same time with 2,000 past sales as with 100,000. About 20 ms of it is this Mac's disk confirming the save.
+- Flat out, 10 tills in 5 shops made 99 sales a second, each taking about 97 ms (slowest 246 ms). One shop with 2 tills made 38 a second.
+- With one shop deliberately stuck for 3 seconds, the other four carried on at the same speed.
+
+### How it was checked
+
+- All 79 tests in `server/test.js` pass on PostgreSQL. The tests of file saving and file backups were replaced with ones for transactions, busy shops, single-use approvals, database backups and the import.
+- A test shop with 839 sales plus refunds, voids, exchanges, deposits and gift cards was built with the old code. All 234 answers (reports, exports, shift reports, customer histories, searches) were the same from the new code.
+- A copy of this computer's real shops imports with every record matching.
+- With 100,000 sales, a backup took 5.6 s (19 MB). After a shop's sales were deleted, restoring it took 13.5 s and brought everything back.
+- Not tested: a hosted PostgreSQL provider, or a power cut.
+
+### Moving existing shops across
+
+Needs PostgreSQL on the computer (`brew install postgresql@16`). Nothing else to set up.
+
+1. Stop the server.
+2. `npm run db:import -- --check` compares everything and keeps nothing.
+3. `npm run db:import` copies the shops. The old files are only read, and stay where they are.
+4. Start the server. It refuses to start if old files exist but haven't been imported.
+
+Going back means running the previous version on the old files. Sales made after the move aren't in them.
+
+### Backups
+
+- The server saves the whole database to `server/data/backups/database/` when it starts and once a day, if anything changed, and keeps 14.
+- `node server/manage.js backup` saves one now. `node server/manage.js restore <file>` goes back to one: stop the server first. It saves the current state before replacing it.
+- Copy that folder to another machine, along with `server/data/.token-secret`, which unlocks the saved M-Pesa settings.
+- With `DATABASE_URL`, use your provider's backups, or set `OMNIPOS_BACKUPS=1`.
 
 ## Round 6: deep audit, scale and MVP check (2026-12-23)
 
@@ -104,7 +158,7 @@ The first 12 were proved with a working attack before being fixed. Tests cover t
 | 5 | A cashier could create a gift card of any value "paid by card". | Card and QR need a manager; M-Pesa must be confirmed. Same for account repayments. |
 | 6 | One item could be refunded twice in one request. | Quantities are added up across the request. |
 | 7 | Goods bought on account could be refunded in cash while the debt stayed. | The unpaid part can only come off the account. |
-| 8 | A cashier could write audit entries that looked like the server's, or flood out old ones. | Marked `REGISTER`, rate-limited; old entries move to an archive file. |
+| 8 | A cashier could write audit entries that looked like the server's, or flood out old ones. | Marked `REGISTER`, rate-limited. Since round 7 no entry is ever dropped. |
 | 9 | A trade customer's phone number on the website gave anyone their prices. | Online orders use list prices. |
 | 10 | Stock webhooks could be aimed at the server's private network. | Private addresses are refused when saved and when connecting; redirects aren't followed. |
 | 11 | M-Pesa money that arrived after a cancel disappeared from the books. | Recorded as received, with an alert. |
@@ -116,12 +170,12 @@ Also fixed:
 - **Checkout off the screen:** the page grew with the menu, so on a short screen the Checkout button couldn't be reached.
 - Live updates used the sign-in token in the web address; they now use a one-minute ticket. Cashiers no longer receive cost prices.
 - The server won't start open to the network while a published starting PIN still works.
-- Saves reach the disk before the old file is replaced, and a failed save is retried. A factory reset is refused while sales are unsynced.
+- Saves reach the disk before a sale is confirmed. A factory reset is refused while sales are unsynced.
 - Removed pretend features: two maintenance buttons that did nothing, a "0 discrepancies found" check that checked nothing (now real), and made-up notifications (now real stock and sync alerts).
 
 After changing classes in the register, run `npm run build:css` and raise the cache version in `sw.js`.
 
-### Large scale: not ready
+### Large scale: not ready at this point (fixed in round 7)
 
 Measured on this computer, one store with 1,000 products. The server does nothing else, for any store, while it saves.
 
@@ -132,7 +186,7 @@ Measured on this computer, one store with 1,000 products. The server does nothin
 | 50,000 | 58 MB | 686 ms | 348 ms | 955 ms | 645 MB |
 | 100,000 | 101 MB | 1,023 ms | 646 ms | 1,638 ms | 986 MB |
 
-Every sale rewrites the store's whole file, so it slows as history grows, and only one server process can run. The fix is a real database (PostgreSQL). Until then: a pilot with a few small shops.
+Every sale rewrote the store's whole file, so it slowed as history grew, and only one server process could run.
 
 ### MVP
 
@@ -149,7 +203,7 @@ Still missing or unproven:
 
 ## Round 4: hosting several stores, and its controls
 
-- **One server, many stores.** Each store has its own database file under `server/data/stores/`; on first start the existing database becomes store `MAIN`. Tokens carry the store id, and every request reads only that store's data. Live updates (SSE) and approvals are limited to the same store; a manager PIN from one store can't approve in another.
+- **One server, many stores.** Every row in the database belongs to one store, and every query names the store. Tokens carry the store id, and every request reads only that store's data. Live updates (SSE) and approvals are limited to the same store; a manager PIN from one store can't approve in another.
 - **Operators** (the people who host it) sign in to `platform.html` with an email and a 12+ character password (scrypt, throttled). They see counts and totals per store, never sales lines, customers or staff. Create one with `node server/manage.js add-operator you@example.com "Your name"` (password from `OMNIPOS_OPERATOR_PASSWORD` or a prompt). `node server/manage.js list-stores` lists stores.
 - **New stores** start empty with one admin and a random 6-digit PIN shown once, which must be changed at first sign-in.
 - **Billing.** Stores are `trial`, `active`, `suspended` or `closed`, with a paid-until date and 7 days' grace. A suspended or expired store gets 402 on every request until the operator records a payment or reactivates it. Plans cap branches (Basic 1, Pro 3, Enterprise 50).
@@ -168,7 +222,12 @@ Set these on the server before going beyond localhost:
 | `OMNIPOS_TOKEN_SECRET` | Long random secret for signing tokens and deriving the settings encryption key. Keep it stable: changing it signs everyone out and makes saved M-Pesa keys unreadable. |
 | `OMNIPOS_ALLOWED_ORIGINS` | The register's web address(es), comma-separated. |
 | `HOST` | `0.0.0.0` to accept outside connections (behind a TLS proxy). |
-| `OMNIPOS_DATA_DIR` | Where store files and backups live. Back this folder up off the machine. |
+| `DATABASE_URL` | The PostgreSQL database, for hosting. Leave it unset on a single computer: the server then runs a private one itself. |
+| `DATABASE_SSL` | `no-verify` if your provider's certificate can't be checked. Only on a private network. |
+| `OMNIPOS_DB_CONNECTIONS` | Connections per server (default 20, plus 4). |
+| `OMNIPOS_BACKUPS` | `1` to save daily backups when using `DATABASE_URL`; `0` to turn them off on a single computer. |
+| `OMNIPOS_PG_BIN` | Folder with PostgreSQL's programs, if the server can't find them. |
+| `OMNIPOS_DATA_DIR` | Where the private database, backups and the token secret live. |
 | `OMNIPOS_PUBLIC_URL` | The server's public https address, for Safaricom's payment callbacks. |
 | `OMNIPOS_ALLOW_SIGNUP` | `1` to let shops create trial stores themselves. |
 | `OMNIPOS_WEBHOOK_DELAY_MS` | Batching delay for website stock webhooks (default 3000). |

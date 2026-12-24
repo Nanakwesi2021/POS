@@ -10,7 +10,8 @@ function isMoney(value) {
 }
 
 function cleanText(value, max = 200) {
-    return String(value ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
+    // Cutting can split a character that takes two units; toWellFormed replaces the half left over.
+    return String(value ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max).toWellFormed();
 }
 
 function uid(prefix) {

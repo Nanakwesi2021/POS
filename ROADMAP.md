@@ -90,4 +90,5 @@ Round 3 built the customer, gift card, purchasing and back-office features. Roun
 ## Still open
 
 - #28–30 industry modules (restaurants, scales, salons): on request.
-- Card terminal integration, fiscal receipts (eTIMS), and a real database: see AUDIT.md, "Still needed before real trading".
+- Card terminal integration and fiscal receipts (eTIMS): see AUDIT.md, "Still needed before real trading".
+- ~~A real database.~~ Done 2026-12-23: PostgreSQL. A sale takes 24 ms with 100,000 past sales (was 646 ms), and shops don't hold each other up. See AUDIT.md, round 7.

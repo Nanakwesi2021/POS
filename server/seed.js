@@ -1,6 +1,11 @@
 // Starting catalog and staff for a new install. Credentials are hashed before storage
 // and every seeded account must change its PIN at first sign-in.
 
+const crypto = require('crypto');
+const { hashSecret } = require('./security');
+const { nextEntry } = require('./audit');
+const { ensureBranches } = require('./modules/branches');
+
 const SEED_PRODUCTS = [
     {
         "id": 1,
@@ -102,4 +107,41 @@ const SEED_STORE = {
     receiptFooter: "Keep your receipt for returns within 30 days."
 };
 
-module.exports = { SEED_PRODUCTS, SEED_USERS, SEED_PROMOTIONS, SEED_STORE };
+/** Everything a store starts with, ready to be saved. */
+function build({ store, products, promotions, users }) {
+    const state = { store, counters: { receipt: 0, refund: 0 }, pinSalt: crypto.randomBytes(16).toString('hex') };
+    const data = ensureBranches({ store, products, users });
+    return {
+        state,
+        catalog: { products, promotions, users, branches: data.branches },
+        history: { auditLogs: [nextEntry(state, 'SYSTEM', 'Database created')] }
+    };
+}
+
+const newUser = ({ pin, ...user }) => ({ ...user, pinHash: hashSecret(pin), mustChangePin: true, tokenVersion: 0, createdAt: new Date().toISOString() });
+
+/** The first store of a new install: demo products and staff. */
+function demoStore() {
+    return build({
+        store: { ...SEED_STORE },
+        products: SEED_PRODUCTS.map(p => ({ ...p, active: true })),
+        promotions: SEED_PROMOTIONS.map(p => ({ ...p })),
+        users: SEED_USERS.map(newUser)
+    });
+}
+
+/** A hosted customer's store: no products, and one admin holding a one-time PIN. */
+function emptyStore({ storeName, currency, taxRate, adminName, adminEmail, adminPin }) {
+    const rate = taxRate === undefined || taxRate === '' ? NaN : Number(taxRate);
+    return build({
+        store: { ...SEED_STORE, name: storeName, branchCode: 'MAIN', taxId: '', address: '', phone: '',
+            currency: /^[A-Z]{3}$/.test(currency || '') ? currency : SEED_STORE.currency,
+            taxRate: Number.isFinite(rate) ? Math.min(50, Math.max(0, rate)) : 0,
+            receiptFooter: 'Thank you for shopping with us.' },
+        products: [],
+        promotions: [],
+        users: [newUser({ id: 'EMP-001', name: adminName, email: adminEmail || '', role: 'Admin', status: 'Active', pin: adminPin })]
+    });
+}
+
+module.exports = { demoStore, emptyStore,  SEED_PRODUCTS, SEED_USERS, SEED_PROMOTIONS, SEED_STORE };
