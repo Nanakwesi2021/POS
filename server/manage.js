@@ -4,9 +4,14 @@
  *
  *   node manage.js add-operator <email> "<name>"    password from OMNIPOS_OPERATOR_PASSWORD or typed in
  *   node manage.js list-stores
+ *   node manage.js backup                           save a backup now (the server also does this daily)
+ *   node manage.js restore <file>                   go back to a backup; stop the server first
  */
+const path = require('path');
 const readline = require('readline');
+const storage = require('./storage');
 const stores = require('./stores');
+const backups = require('./backup');
 
 async function ask(question) {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -21,17 +26,30 @@ async function ask(question) {
         const [email, name] = args;
         if (!email) throw new Error('Usage: node manage.js add-operator <email> "<name>"');
         const password = process.env.OMNIPOS_OPERATOR_PASSWORD || await ask('Password (12+ characters): ');
-        const op = stores.addOperator(email, name, password);
+        await stores.init();
+        const op = await stores.addOperator(email, name, password);
         console.log(`Operator ${op.email} can now sign in to the platform console.`);
     } else if (command === 'list-stores') {
-        for (const s of stores.listStores()) {
+        await stores.init();
+        for (const s of await stores.listStores()) {
             const b = stores.billingState(s);
             console.log(`${s.code.padEnd(12)} ${s.status.padEnd(10)} ${String(s.paidUntil || s.trialEndsOn || '-').padEnd(11)} ${b.ok ? 'trading' : 'blocked: ' + b.reason}  ${s.name}`);
         }
+    } else if (command === 'backup') {
+        await storage.connect();
+        console.log(`Saved ${await backups.backup({ always: true })}`);
+    } else if (command === 'restore') {
+        await storage.connect();
+        if (!args[0]) throw new Error(`Usage: node manage.js restore <file>\nBackups:\n${backups.list().map(f => `  ${path.join(backups.DIR, f)}`).join('\n') || '  none yet'}`);
+        const answer = await ask('This replaces everything in the database with the backup. Type RESTORE to go on: ');
+        if (answer.trim() !== 'RESTORE') throw new Error('Nothing was changed.');
+        const { before } = await backups.restore(path.resolve(args[0]));
+        console.log(`Restored. What was there before is saved in ${before}`);
     } else {
-        console.log('Commands: add-operator <email> "<name>", list-stores');
+        console.log('Commands: add-operator <email> "<name>", list-stores, backup, restore <file>');
     }
-})().catch(err => {
+})().then(() => storage.close(), async err => {
     console.error(err.message);
+    await storage.close().catch(() => {});
     process.exit(1);
 });

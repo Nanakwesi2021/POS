@@ -7,11 +7,22 @@ const http = require('http');
 // Run against a throwaway data directory so tests never touch the real database.
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnipos-test-'));
 process.env.OMNIPOS_DATA_DIR = tmpDir;
-process.env.OMNIPOS_DB_FILE = path.join(tmpDir, 'pos_database.json');
+process.env.OMNIPOS_BACKUPS = '0';
+delete process.env.DATABASE_URL;
+delete process.env.OMNIPOS_DB_FILE;
+process.env.OMNIPOS_ALLOW_LOCAL_WEBHOOKS = '1'; // the test receiver is on this machine
 
-const { server } = require('./server');
+const { server, start, stop } = require('./server');
+const storage = require('./storage');
 const stores = require('./stores');
-const db = stores.storeDb(stores.getStore('main'));
+const backups = require('./backup');
+
+/** Runs fn on the main store, saved together. */
+const inMain = fn => storage.withStore('main', 'write', fn);
+/** Any method of the main store, each call saved on its own: await db.getProductBySku('CMS-005'). */
+const db = new Proxy({}, { get: (_, method) => (...args) => inMain(d => d[method](...args)) });
+/** Everything a table holds, as text. */
+const rawText = async sql => JSON.stringify((await storage.query(sql)).rows);
 
 let PORT;
 
@@ -45,7 +56,7 @@ const ctx = {};
 
 /** Signs in with a seeded PIN and completes the forced PIN change. */
 async function signIn(pin, newPin) {
-    const login = await request('POST', '/api/v1/auth/login', { body: { pin } });
+    const login = await request('POST', '/api/v1/auth/login', { body: { pin, storeCode: 'MAIN' } });
     assert.equal(login.status, 200, `login ${pin}: ${JSON.stringify(login.data)}`);
     if (!login.data.mustChangePin) return login.data.token;
     const changed = await request('POST', '/api/v1/auth/change-pin', { token: login.data.token, body: { currentPin: pin, newPin } });
@@ -53,8 +64,8 @@ async function signIn(pin, newPin) {
     return changed.data.token;
 }
 
-function saleBody(txId, lines, extra = {}) {
-    const q = db.quote(lines, extra.discountCode);
+async function saleBody(txId, lines, extra = {}) {
+    const q = await db.quote(lines, extra.discountCode);
     return {
         txId, registerId: 'REG-01', items: lines,
         subtotal: q.subtotal, discount: q.discount, tax: q.tax, total: q.total,
@@ -114,7 +125,7 @@ test('PIN change issues a working token and kills the old one', async () => {
 });
 
 test('stored database holds hashes, not plaintext credentials', async () => {
-    const stored = fs.readFileSync(process.env.OMNIPOS_DB_FILE, 'utf8');
+    const stored = await rawText('SELECT doc FROM users');
     assert.ok(!/"pin"\s*:/.test(stored));
     assert.ok(stored.includes('scrypt$'));
 });
@@ -130,7 +141,7 @@ test('role checks: cashier cannot manage catalog, staff or reports', async () =>
 // ---------------------------------------------------------------- shifts and sales
 
 test('sales need an open shift', async () => {
-    const r = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: saleBody('TX-NOSHIFT', [{ sku: 'CMS-005', qty: 1 }]) });
+    const r = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await saleBody('TX-NOSHIFT', [{ sku: 'CMS-005', qty: 1 }]) });
     assert.equal(r.status, 409);
     assert.equal(r.data.code, 'NO_OPEN_SHIFT');
 });
@@ -157,7 +168,7 @@ test('unknown promo codes are refused', async () => {
 });
 
 test('a live sale with a tampered price is refused', async () => {
-    const body = saleBody('TX-CHEAT', [{ sku: 'SW4-004', qty: 1 }]);
+    const body = await saleBody('TX-CHEAT', [{ sku: 'SW4-004', qty: 1 }]);
     body.subtotal = 1; body.tax = 0.09; body.total = 1.09; body.paymentDetails = [{ method: 'Cash', amount: 1.09 }];
     const r = await request('POST', '/api/v1/orders', { token: ctx.cashier, body });
     assert.equal(r.status, 409);
@@ -165,32 +176,32 @@ test('a live sale with a tampered price is refused', async () => {
 });
 
 test('sale gets a sequential receipt number, deducts stock, returns change, and is idempotent', async () => {
-    const before = db.getProductBySku('CMS-005').stock;
-    const body = saleBody('TX-1', [{ sku: 'CMS-005', qty: 2 }]);
+    const before = (await db.getProductBySku('CMS-005')).stock;
+    const body = await saleBody('TX-1', [{ sku: 'CMS-005', qty: 2 }]);
     body.paymentDetails = [{ method: 'Cash', amount: 100 }];
     const first = await request('POST', '/api/v1/orders', { token: ctx.cashier, body });
     assert.equal(first.status, 201, JSON.stringify(first.data));
     assert.equal(first.data.order.receiptNo, 'R-000001');
     assert.equal(first.data.order.change, 26.22);
-    assert.equal(db.getProductBySku('CMS-005').stock, before - 2);
+    assert.equal((await db.getProductBySku('CMS-005')).stock, before - 2);
     const replay = await request('POST', '/api/v1/orders', { token: ctx.cashier, body });
     assert.equal(replay.status, 200);
     assert.equal(replay.data.idempotentReplay, true);
-    assert.equal(db.getProductBySku('CMS-005').stock, before - 2);
+    assert.equal((await db.getProductBySku('CMS-005')).stock, before - 2);
     ctx.saleReceipt = first.data.order.receiptNo;
 });
 
 test('payments must cover the total and only cash may exceed it', async () => {
-    const short = saleBody('TX-SHORT', [{ sku: 'CMS-005', qty: 1 }]);
+    const short = await saleBody('TX-SHORT', [{ sku: 'CMS-005', qty: 1 }]);
     short.paymentDetails = [{ method: 'Card', amount: 1 }];
     assert.equal((await request('POST', '/api/v1/orders', { token: ctx.cashier, body: short })).status, 400);
-    const over = saleBody('TX-OVERCARD', [{ sku: 'CMS-005', qty: 1 }]);
+    const over = await saleBody('TX-OVERCARD', [{ sku: 'CMS-005', qty: 1 }]);
     over.paymentDetails = [{ method: 'Card', amount: 500 }];
     assert.equal((await request('POST', '/api/v1/orders', { token: ctx.cashier, body: over })).status, 400);
 });
 
 test('offline sync keeps sales with old prices but flags them, and rejects bad records', async () => {
-    const stale = saleBody('TX-OFF-1', [{ sku: 'BTS-006', qty: 1 }]);
+    const stale = await saleBody('TX-OFF-1', [{ sku: 'BTS-006', qty: 1 }]);
     stale.subtotal = 100; stale.tax = 8.5; stale.total = 108.5; stale.paymentDetails = [{ method: 'Card', amount: 108.5 }];
     const r = await request('POST', '/api/v1/sync/batch', { token: ctx.cashier, body: { transactions: [stale, null, { txId: 'X', items: 'nope' }] } });
     assert.equal(r.status, 200);
@@ -205,7 +216,7 @@ test('cash pay-out needs manager approval; pay-in does not', async () => {
     const noApproval = await request('POST', `/api/v1/shifts/${ctx.shiftId}/cash`, { token: ctx.cashier, body: { type: 'out', amount: 10, reason: 'Milk' } });
     assert.equal(noApproval.status, 403);
     assert.equal(noApproval.data.code, 'APPROVAL_REQUIRED');
-    const approval = await request('POST', '/api/v1/auth/verify-pin', { body: { pin: '8152', requiredRole: 'Manager', actionLabel: 'Pay out' } });
+    const approval = await request('POST', '/api/v1/auth/verify-pin', { token: ctx.cashier, body: { pin: '8152', requiredRole: 'Manager', actionLabel: 'Pay out' } });
     assert.equal(approval.status, 200);
     const withApproval = await request('POST', `/api/v1/shifts/${ctx.shiftId}/cash`, {
         token: ctx.cashier, headers: { 'X-Approval-Token': approval.data.approvalToken }, body: { type: 'out', amount: 10, reason: 'Milk' }
@@ -216,14 +227,14 @@ test('cash pay-out needs manager approval; pay-in does not', async () => {
 // ---------------------------------------------------------------- refunds
 
 test('refund needs manager approval, restocks, and cannot exceed what was sold', async () => {
-    const before = db.getProductBySku('CMS-005').stock;
+    const before = (await db.getProductBySku('CMS-005')).stock;
     const noApproval = await request('POST', `/api/v1/orders/${ctx.saleReceipt}/refund`, { token: ctx.cashier, body: { lines: [{ sku: 'CMS-005', qty: 1 }], reason: 'Chipped', method: 'Cash' } });
     assert.equal(noApproval.status, 403);
     const ok = await request('POST', `/api/v1/orders/${ctx.saleReceipt}/refund`, { token: ctx.manager, body: { lines: [{ sku: 'CMS-005', qty: 1 }], reason: 'Chipped', method: 'Cash' } });
     assert.equal(ok.status, 201, JSON.stringify(ok.data));
     assert.equal(ok.data.refund.amount, 36.89); // 34 + 8.5% tax
     assert.equal(ok.data.order.status, 'partially_refunded');
-    assert.equal(db.getProductBySku('CMS-005').stock, before + 1);
+    assert.equal((await db.getProductBySku('CMS-005')).stock, before + 1);
     const tooMany = await request('POST', `/api/v1/orders/${ctx.saleReceipt}/refund`, { token: ctx.manager, body: { lines: [{ sku: 'CMS-005', qty: 2 }], reason: 'x', method: 'Cash' } });
     assert.equal(tooMany.status, 409);
 });
@@ -289,15 +300,15 @@ test('the last active admin cannot be demoted', async () => {
 // ---------------------------------------------------------------- round 3: customers and tenders
 
 const REG2 = 'REG-02';
-function sale2(txId, lines, payments, extra = {}) {
-    const q = db.quote(lines, extra.discountCode);
+async function sale2(txId, lines, payments, extra = {}) {
+    const q = await db.quote(lines, extra.discountCode);
     return {
         txId, registerId: REG2, items: lines, subtotal: q.subtotal, discount: q.discount, tax: q.tax, total: q.total,
         paymentDetails: typeof payments === 'function' ? payments(q.total) : payments, ...extra
     };
 }
 async function approval(pin = '8152') {
-    const r = await request('POST', '/api/v1/auth/verify-pin', { body: { pin, requiredRole: 'Manager', actionLabel: 'test' } });
+    const r = await request('POST', '/api/v1/auth/verify-pin', { token: ctx.cashier, body: { pin, requiredRole: 'Manager', actionLabel: 'test' } });
     assert.equal(r.status, 200);
     return r.data.approvalToken;
 }
@@ -316,16 +327,16 @@ test('customers: create, refuse duplicate phone, search', async () => {
 });
 
 test('loyalty: sales earn points; points pay part of a sale and are refused past the balance', async () => {
-    const earn = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-L1', [{ sku: 'CMS-005', qty: 2 }], t => [{ method: 'Cash', amount: t }], { customerId: ctx.customer }) });
+    const earn = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-L1', [{ sku: 'CMS-005', qty: 2 }], t => [{ method: 'Cash', amount: t }], { customerId: ctx.customer }) });
     assert.equal(earn.status, 201, JSON.stringify(earn.data));
     assert.equal(earn.data.order.pointsEarned, 73); // 73.78 spent
     ctx.loyaltySale = earn.data.order.receiptNo;
-    const tooMany = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-L2', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Loyalty Points', amount: 5 }, { method: 'Cash', amount: t - 5 }], { customerId: ctx.customer }) });
+    const tooMany = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-L2', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Loyalty Points', amount: 5 }, { method: 'Cash', amount: t - 5 }], { customerId: ctx.customer }) });
     assert.equal(tooMany.status, 409);
-    const redeem = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-L3', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Loyalty Points', amount: 0.5 }, { method: 'Cash', amount: Math.round((t - 0.5) * 100) / 100 }], { customerId: ctx.customer }) });
+    const redeem = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-L3', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Loyalty Points', amount: 0.5 }, { method: 'Cash', amount: Math.round((t - 0.5) * 100) / 100 }], { customerId: ctx.customer }) });
     assert.equal(redeem.status, 201, JSON.stringify(redeem.data));
-    assert.equal(db.getCustomer(ctx.customer).loyaltyPoints, 73 - 50 + 36);
-    const guest = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-L4', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Store Credit', amount: t }]) });
+    assert.equal((await db.getCustomer(ctx.customer)).loyaltyPoints, 73 - 50 + 36);
+    const guest = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-L4', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Store Credit', amount: t }]) });
     assert.equal(guest.status, 400, 'store credit needs a customer');
 });
 
@@ -335,11 +346,11 @@ test('gift cards: sold into the drawer, spent down, never overdrawn, number mask
     const number = issued.data.giftCard.number;
     assert.match(number, /^\d{16}$/);
     assert.ok(issued.data.giftCard.code.startsWith('••••'));
-    const pay = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-G1', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Gift Card', amount: t, reference: number }]) });
+    const pay = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-G1', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Gift Card', amount: t, reference: number }]) });
     assert.equal(pay.status, 201, JSON.stringify(pay.data));
     const bal = await request('POST', '/api/v1/gift-cards/balance', { token: ctx.cashier, body: { code: number } });
     assert.equal(bal.data.giftCard.balance, 13.11);
-    const over = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-G2', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Gift Card', amount: t, reference: number }]) });
+    const over = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-G2', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Gift Card', amount: t, reference: number }]) });
     assert.equal(over.status, 409);
     const fake = await request('POST', '/api/v1/gift-cards/balance', { token: ctx.cashier, body: { code: '0000000000000000' } });
     assert.equal(fake.status, 404);
@@ -351,29 +362,29 @@ test('store credit: only managers adjust it; refunds can go to it and take back 
     assert.equal((await request('POST', `/api/v1/customers/${ctx.customer}/store-credit`, { token: ctx.cashier, body: { amount: 20, reason: 'Goodwill' } })).status, 403);
     const add = await request('POST', `/api/v1/customers/${ctx.customer}/store-credit`, { token: ctx.manager, body: { amount: 20, reason: 'Goodwill' } });
     assert.equal(add.status, 200);
-    const pointsBefore = db.getCustomer(ctx.customer).loyaltyPoints;
+    const pointsBefore = (await db.getCustomer(ctx.customer)).loyaltyPoints;
     const refund = await request('POST', `/api/v1/orders/${ctx.loyaltySale}/refund`, { token: ctx.manager, body: { lines: [{ sku: 'CMS-005', qty: 1 }], reason: 'Wrong colour', method: 'Store Credit', registerId: REG2 } });
     assert.equal(refund.status, 201, JSON.stringify(refund.data));
-    const c = db.getCustomer(ctx.customer);
+    const c = await db.getCustomer(ctx.customer);
     assert.equal(c.storeCredit, 56.89);
     assert.equal(refund.data.refund.pointsReversed, 36);
     assert.equal(c.loyaltyPoints, pointsBefore - 36);
-    const spend = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-SC1', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Store Credit', amount: t }], { customerId: ctx.customer }) });
+    const spend = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-SC1', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Store Credit', amount: t }], { customerId: ctx.customer }) });
     assert.equal(spend.status, 201);
-    assert.equal(db.getCustomer(ctx.customer).storeCredit, 20);
+    assert.equal((await db.getCustomer(ctx.customer)).storeCredit, 20);
 });
 
 test('credit accounts: limit set by managers, purchases capped, repayments reduce what is owed', async () => {
     assert.equal((await request('PUT', `/api/v1/customers/${ctx.customer}`, { token: ctx.cashier, body: { creditLimit: 100 } })).status, 403);
     assert.equal((await request('PUT', `/api/v1/customers/${ctx.customer}`, { token: ctx.manager, body: { creditLimit: 100 } })).status, 200);
-    const tooBig = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-A1', [{ sku: 'BTS-006', qty: 1 }], t => [{ method: 'On Account', amount: t }], { customerId: ctx.customer }) });
+    const tooBig = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-A1', [{ sku: 'BTS-006', qty: 1 }], t => [{ method: 'On Account', amount: t }], { customerId: ctx.customer }) });
     assert.equal(tooBig.status, 409);
-    const ok = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-A2', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'On Account', amount: t }], { customerId: ctx.customer }) });
+    const ok = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-A2', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'On Account', amount: t }], { customerId: ctx.customer }) });
     assert.equal(ok.status, 201, JSON.stringify(ok.data));
-    assert.equal(db.getCustomer(ctx.customer).accountBalance, 36.89);
+    assert.equal((await db.getCustomer(ctx.customer)).accountBalance, 36.89);
     const repay = await request('POST', `/api/v1/customers/${ctx.customer}/repayments`, { token: ctx.cashier, body: { amount: 20, method: 'Cash', registerId: REG2 } });
     assert.equal(repay.status, 201, JSON.stringify(repay.data));
-    assert.equal(db.getCustomer(ctx.customer).accountBalance, 16.89);
+    assert.equal((await db.getCustomer(ctx.customer)).accountBalance, 16.89);
     assert.equal((await request('POST', `/api/v1/customers/${ctx.customer}/repayments`, { token: ctx.cashier, body: { amount: 50, method: 'Cash', registerId: REG2 } })).status, 409);
     const history = await request('GET', `/api/v1/customers/${ctx.customer}`, { token: ctx.cashier });
     assert.ok(history.data.stats.visits >= 4);
@@ -383,14 +394,14 @@ test('credit accounts: limit set by managers, purchases capped, repayments reduc
 // ---------------------------------------------------------------- round 3: deposits, voids, exchanges
 
 test('deposit sales: minimum deposit, stock reserved, no refund until paid, then completed', async () => {
-    const stock = db.getProductBySku('LBC-002').stock;
-    const small = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-D0', [{ sku: 'LBC-002', qty: 1 }], [{ method: 'Cash', amount: 10 }], { customerId: ctx.customer, layaway: true }) });
+    const stock = (await db.getProductBySku('LBC-002')).stock;
+    const small = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-D0', [{ sku: 'LBC-002', qty: 1 }], [{ method: 'Cash', amount: 10 }], { customerId: ctx.customer, layaway: true }) });
     assert.equal(small.status, 422);
-    const dep = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-D1', [{ sku: 'LBC-002', qty: 1 }], [{ method: 'Cash', amount: 20 }], { customerId: ctx.customer, layaway: true }) });
+    const dep = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-D1', [{ sku: 'LBC-002', qty: 1 }], [{ method: 'Cash', amount: 20 }], { customerId: ctx.customer, layaway: true }) });
     assert.equal(dep.status, 201, JSON.stringify(dep.data));
     assert.equal(dep.data.order.status, 'layaway');
     assert.equal(dep.data.order.balanceDue, 77.11);
-    assert.equal(db.getProductBySku('LBC-002').stock, stock - 1);
+    assert.equal((await db.getProductBySku('LBC-002')).stock, stock - 1);
     const receipt = dep.data.order.receiptNo;
     assert.equal((await request('POST', `/api/v1/orders/${receipt}/refund`, { token: ctx.manager, body: { lines: [{ sku: 'LBC-002', qty: 1 }], reason: 'x', method: 'Cash', registerId: REG2 } })).status, 409);
     const rest = await request('POST', `/api/v1/orders/${receipt}/payments`, { token: ctx.cashier, body: { registerId: REG2, payments: [{ method: 'Card', amount: 77.11 }] } });
@@ -400,17 +411,17 @@ test('deposit sales: minimum deposit, stock reserved, no refund until paid, then
 });
 
 test('voids: manager approval, stock put back, left out of reports, only once', async () => {
-    const sale = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-V1', [{ sku: 'CMP-001', qty: 1 }], t => [{ method: 'Cash', amount: t }]) });
+    const sale = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-V1', [{ sku: 'CMP-001', qty: 1 }], t => [{ method: 'Cash', amount: t }]) });
     assert.equal(sale.status, 201);
     const receipt = sale.data.order.receiptNo;
-    const stock = db.getProductBySku('CMP-001').stock;
+    const stock = (await db.getProductBySku('CMP-001')).stock;
     const xBefore = (await request('GET', `/api/v1/shifts/${ctx.shift2}/report`, { token: ctx.cashier })).data.report.cash.expected;
     const denied = await request('POST', `/api/v1/orders/${receipt}/void`, { token: ctx.cashier, body: { reason: 'Rang up twice' } });
     assert.equal(denied.status, 403);
     const voided = await request('POST', `/api/v1/orders/${receipt}/void`, { token: ctx.cashier, headers: { 'X-Approval-Token': await approval() }, body: { reason: 'Rang up twice' } });
     assert.equal(voided.status, 200, JSON.stringify(voided.data));
     assert.equal(voided.data.order.status, 'voided');
-    assert.equal(db.getProductBySku('CMP-001').stock, stock + 1);
+    assert.equal((await db.getProductBySku('CMP-001')).stock, stock + 1);
     const xAfter = (await request('GET', `/api/v1/shifts/${ctx.shift2}/report`, { token: ctx.cashier })).data.report;
     assert.equal(Math.round((xBefore - xAfter.cash.expected) * 100) / 100, 141.04, 'cash for the voided sale leaves the drawer total');
     assert.equal(xAfter.voidsCount, 1);
@@ -418,9 +429,9 @@ test('voids: manager approval, stock put back, left out of reports, only once', 
 });
 
 test('exchanges: returned items become credit; customer gets the difference back or pays it', async () => {
-    const sale = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-E1', [{ sku: 'BTS-006', qty: 1 }], t => [{ method: 'Cash', amount: t }]) });
+    const sale = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-E1', [{ sku: 'BTS-006', qty: 1 }], t => [{ method: 'Cash', amount: t }]) });
     assert.equal(sale.status, 201);
-    const bts = db.getProductBySku('BTS-006').stock;
+    const bts = (await db.getProductBySku('BTS-006')).stock;
     const down = await request('POST', `/api/v1/orders/${sale.data.order.receiptNo}/exchange`, {
         token: ctx.manager,
         body: { registerId: REG2, reason: 'Wanted something smaller', returnLines: [{ sku: 'BTS-006', qty: 1 }], items: [{ sku: 'CMS-005', qty: 1 }], balanceMethod: 'Cash' }
@@ -428,7 +439,7 @@ test('exchanges: returned items become credit; customer gets the difference back
     assert.equal(down.status, 201, JSON.stringify(down.data));
     assert.equal(down.data.owedBack, 92.23); // 129.12 - 36.89
     assert.equal(down.data.order.payments[0].method, 'Exchange');
-    assert.equal(db.getProductBySku('BTS-006').stock, bts + 1);
+    assert.equal((await db.getProductBySku('BTS-006')).stock, bts + 1);
     const up = await request('POST', `/api/v1/orders/${down.data.order.receiptNo}/exchange`, {
         token: ctx.manager,
         body: { registerId: REG2, returnLines: [{ sku: 'CMS-005', qty: 1 }], items: [{ sku: 'CMP-001', qty: 1 }], payments: [{ method: 'Card', amount: 104.15 }] }
@@ -439,7 +450,7 @@ test('exchanges: returned items become credit; customer gets the difference back
         token: ctx.manager, body: { registerId: REG2, returnLines: [{ sku: 'CMP-001', qty: 1 }], items: [{ sku: 'SW4-004', qty: 1 }], payments: [] }
     });
     assert.equal(short.status, 400, 'difference must be paid');
-    assert.equal(db.findOrder(up.data.order.receiptNo).refundedTotal, 0, 'failed exchange left nothing behind');
+    assert.equal((await db.findOrder(up.data.order.receiptNo)).refundedTotal, 0, 'failed exchange left nothing behind');
 });
 
 test('WhatsApp/email receipt text lists items and totals', async () => {
@@ -461,13 +472,13 @@ test('suppliers and purchase orders: receive in parts with batches; costs averag
     const id = po.data.purchaseOrder.poNo;
     assert.equal((await request('POST', `/api/v1/purchase-orders/${id}/receive`, { token: ctx.manager, body: { lines: [{ sku: 'CMS-005', qty: 1 }] } })).status, 409, 'must be sent first');
     assert.equal((await request('PUT', `/api/v1/purchase-orders/${id}`, { token: ctx.manager, body: { status: 'ordered' } })).status, 200);
-    const product = db.getProductBySku('CMS-005');
+    const product = await db.getProductBySku('CMS-005');
     const stock = product.stock;
     const soon = new Date(Date.now() + 10 * 864e5).toISOString().slice(0, 10);
     const part = await request('POST', `/api/v1/purchase-orders/${id}/receive`, { token: ctx.manager, body: { lines: [{ sku: 'CMS-005', qty: 6, batch: 'L-77', expiresOn: soon }] } });
     assert.equal(part.status, 200, JSON.stringify(part.data));
     assert.equal(part.data.purchaseOrder.status, 'partially_received');
-    assert.equal(db.getProductBySku('CMS-005').stock, stock + 6);
+    assert.equal((await db.getProductBySku('CMS-005')).stock, stock + 6);
     assert.equal((await request('POST', `/api/v1/purchase-orders/${id}/receive`, { token: ctx.manager, body: { lines: [{ sku: 'CMS-005', qty: 5 }] } })).status, 409);
     const rest = await request('POST', `/api/v1/purchase-orders/${id}/receive`, { token: ctx.manager, body: { lines: [{ sku: 'CMS-005', qty: 4 }] } });
     assert.equal(rest.data.purchaseOrder.status, 'received');
@@ -476,19 +487,19 @@ test('suppliers and purchase orders: receive in parts with batches; costs averag
 });
 
 test('selling uses up the earliest-expiring batch first', async () => {
-    const product = db.getProductBySku('CMS-005');
+    const product = await db.getProductBySku('CMS-005');
     const unbatched = product.stock - product.batches.reduce((s, b) => s + b.qty, 0);
     await request('POST', '/api/v1/products/CMS-005/adjust', { token: ctx.manager, body: { delta: -(unbatched + 2), reason: 'damaged', note: 'Dropped box' } });
-    assert.equal(db.getProductBySku('CMS-005').batches[0].qty, 4);
+    assert.equal((await db.getProductBySku('CMS-005')).batches[0].qty, 4);
 });
 
 test('stock counts record variances as count adjustments', async () => {
-    const stock = db.getProductBySku('WLH-003').stock;
-    const r = await request('POST', '/api/v1/stock-counts', { token: ctx.manager, body: { note: 'Monthly count', lines: [{ sku: 'WLH-003', counted: stock - 2 }, { sku: 'SW4-004', counted: db.getProductBySku('SW4-004').stock }] } });
+    const stock = (await db.getProductBySku('WLH-003')).stock;
+    const r = await request('POST', '/api/v1/stock-counts', { token: ctx.manager, body: { note: 'Monthly count', lines: [{ sku: 'WLH-003', counted: stock - 2 }, { sku: 'SW4-004', counted: (await db.getProductBySku('SW4-004')).stock }] } });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.equal(r.data.count.itemsWithVariance, 1);
     assert.equal(r.data.count.lines[0].variance, -2);
-    assert.equal(db.getProductBySku('WLH-003').stock, stock - 2);
+    assert.equal((await db.getProductBySku('WLH-003')).stock, stock - 2);
 });
 
 test('reorder suggestions use sales speed and stock on order', async () => {
@@ -502,7 +513,7 @@ test('reorder suggestions use sales speed and stock on order', async () => {
 // ---------------------------------------------------------------- round 3: alerts and exports
 
 test('alerts flag voids, big discounts, damage and cash variance; managers can mark them reviewed', async () => {
-    const disc = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale2('TX-AL1', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Cash', amount: t }], { discountCode: 'SUMMER20' }) });
+    const disc = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: await sale2('TX-AL1', [{ sku: 'CMS-005', qty: 1 }], t => [{ method: 'Cash', amount: t }], { discountCode: 'SUMMER20' }) });
     assert.equal(disc.status, 201, JSON.stringify(disc.data));
     const z = await request('POST', `/api/v1/shifts/${ctx.shift2}/close`, { token: ctx.cashier, body: { countedCash: 10 } });
     assert.equal(z.status, 200);
@@ -537,12 +548,19 @@ test('CSV exports for accountants; spreadsheet formulas are neutralised', async 
 test('audit log is hash-chained and detects tampering', async () => {
     const ok = await request('GET', '/api/v1/audit/verify', { token: ctx.manager });
     assert.equal(ok.data.integrity.valid, true);
-    const entry = db.data.auditLogs[3];
-    const original = entry.action;
-    entry.action = 'nothing to see here';
-    const broken = await request('GET', '/api/v1/audit/verify', { token: ctx.manager });
-    assert.equal(broken.data.integrity.valid, false);
-    entry.action = original;
+    const { rows: [entry] } = await storage.query("SELECT id, doc::text AS doc FROM audit_logs WHERE store_id = 'main' ORDER BY ord LIMIT 1 OFFSET 3");
+    const put = doc => storage.query("UPDATE audit_logs SET doc = $2 WHERE store_id = 'main' AND id = $1", [entry.id, doc]);
+    const check = async () => (await request('GET', '/api/v1/audit/verify', { token: ctx.manager })).data.integrity.valid;
+    await put(JSON.stringify({ ...JSON.parse(entry.doc), action: 'nothing to see here' }));
+    assert.equal(await check(), false, 'a changed entry');
+    await put(entry.doc);
+    assert.equal(await check(), true);
+
+    const { rows: [last] } = await storage.query("DELETE FROM audit_logs WHERE store_id = 'main' AND ord = (SELECT max(ord) FROM audit_logs WHERE store_id = 'main') RETURNING *");
+    assert.equal(await check(), false, 'the newest entry removed');
+    const names = Object.keys(last);
+    await storage.query(`INSERT INTO audit_logs (${names.join(', ')}) OVERRIDING SYSTEM VALUE VALUES (${names.map((_, i) => `$${i + 1}`).join(', ')})`, names.map(n => (n === 'doc' ? JSON.stringify(last.doc) : last[n])));
+    assert.equal(await check(), true);
 });
 
 test('audit entries use the token identity, not the body', async () => {
@@ -567,10 +585,10 @@ test('CORS only allows configured origins', async () => {
 // ---------------------------------------------------------------- branches
 
 test('branches: plan limit, stock per branch, sales take stock from the shift\'s branch', async () => {
-    const before = db.getProductBySku('CMS-005');
-    assert.equal(before.stock, db.branchStock(before, 'MAIN'), 'older stock became the main branch\'s');
+    const before = await db.getProductBySku('CMS-005');
+    assert.equal(before.stock, await db.branchStock(before, 'MAIN'), 'older stock became the main branch\'s');
     assert.equal((await request('POST', '/api/v1/products/CMS-005/adjust', { token: ctx.manager, body: { delta: 20, reason: 'received', note: 'delivery' } })).status, 200);
-    const mainBefore = db.branchStock(db.getProductBySku('CMS-005'), 'MAIN');
+    const mainBefore = await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN');
     const b = await request('POST', '/api/v1/branches', { token: ctx.admin, body: { id: 'westside', name: 'Westside' } });
     assert.equal(b.status, 201);
     assert.equal(b.data.branch.id, 'WESTSIDE');
@@ -580,31 +598,31 @@ test('branches: plan limit, stock per branch, sales take stock from the shift\'s
     const t = await request('POST', '/api/v1/transfers', { token: ctx.manager, body: { from: 'MAIN', to: 'WESTSIDE', lines: [{ sku: 'CMS-005', qty: 5 }] } });
     assert.equal(t.status, 201, JSON.stringify(t.data));
     assert.equal(t.data.transfer.status, 'in_transit');
-    let p = db.getProductBySku('CMS-005');
-    assert.equal(db.branchStock(p, 'MAIN'), mainBefore - 5);
-    assert.equal(db.branchStock(p, 'WESTSIDE'), 0, 'in transit, not yet at Westside');
+    let p = await db.getProductBySku('CMS-005');
+    assert.equal(await db.branchStock(p, 'MAIN'), mainBefore - 5);
+    assert.equal(await db.branchStock(p, 'WESTSIDE'), 0, 'in transit, not yet at Westside');
     assert.equal((await request('POST', '/api/v1/transfers', { token: ctx.manager, body: { from: 'MAIN', to: 'WESTSIDE', lines: [{ sku: 'CMS-005', qty: 100000 }] } })).status, 409);
     const rec = await request('POST', `/api/v1/transfers/${t.data.transfer.transferNo}/receive`, { token: ctx.manager });
     assert.equal(rec.status, 200);
     assert.equal((await request('POST', `/api/v1/transfers/${t.data.transfer.transferNo}/receive`, { token: ctx.manager })).status, 409);
-    p = db.getProductBySku('CMS-005');
-    assert.equal(db.branchStock(p, 'WESTSIDE'), 5);
+    p = await db.getProductBySku('CMS-005');
+    assert.equal(await db.branchStock(p, 'WESTSIDE'), 5);
     assert.equal(p.stock, mainBefore, 'total unchanged by a transfer');
 
     // A register at Westside sells 2: only Westside stock moves.
     const shift = await request('POST', '/api/v1/shifts/open', { token: ctx.cashier, body: { registerId: 'WS-01', openingFloat: 50, branchId: 'WESTSIDE' } });
     assert.equal(shift.status, 201, JSON.stringify(shift.data));
     assert.equal(shift.data.shift.branchId, 'WESTSIDE');
-    const q = db.quote([{ sku: 'CMS-005', qty: 2 }]);
+    const q = await db.quote([{ sku: 'CMS-005', qty: 2 }]);
     const sale = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: {
         txId: 'BR-SALE-1', registerId: 'WS-01', items: [{ sku: 'CMS-005', qty: 2 }], subtotal: q.subtotal, discount: 0, tax: q.tax, total: q.total,
         paymentDetails: [{ method: 'Cash', amount: q.total }], branchId: 'MAIN'
     } });
     assert.equal(sale.status, 201, JSON.stringify(sale.data));
     assert.equal(sale.data.order.branchId, 'WESTSIDE', 'branch comes from the shift, not the request');
-    p = db.getProductBySku('CMS-005');
-    assert.equal(db.branchStock(p, 'WESTSIDE'), 3);
-    assert.equal(db.branchStock(p, 'MAIN'), mainBefore - 5);
+    p = await db.getProductBySku('CMS-005');
+    assert.equal(await db.branchStock(p, 'WESTSIDE'), 3);
+    assert.equal(await db.branchStock(p, 'MAIN'), mainBefore - 5);
 
     const summary = await request('GET', '/api/v1/reports/summary?branch=WESTSIDE', { token: ctx.manager });
     assert.equal(summary.data.summary.salesCount, 1);
@@ -651,22 +669,22 @@ test('variants: opening stock, price changes and rules reach every size, and cla
     assert.equal((await add({ options })).status, 409, 'stock on the parent is not dropped silently');
     const bad = await add({ clearParentStock: true, options: [...options, { Colour: 'dark blue' }] });
     assert.equal(bad.status, 409);
-    assert.equal(db.getProductBySku('CAP-01').stock, 7, 'a refused change leaves everything as it was');
+    assert.equal((await db.getProductBySku('CAP-01')).stock, 7, 'a refused change leaves everything as it was');
     const v = await add({ clearParentStock: true, options });
     assert.equal(v.status, 201, JSON.stringify(v.data));
     assert.deepEqual(v.data.variants.map(x => [x.sku, x.stock]), [['CAP-01-DARKBL', 4], ['CAP-01-DARKBL-2', 3]]);
-    assert.equal(db.getProductBySku('CAP-01').stock, 0);
+    assert.equal((await db.getProductBySku('CAP-01')).stock, 0);
 
     const r = await request('PUT', '/api/v1/products/CAP-01', { ...m, body: { price: 11, priceTiers: [{ minQty: 5, price: 9 }] } });
     assert.equal(r.status, 200);
-    const [blue, black] = ['CAP-01-DARKBL', 'CAP-01-DARKBL-2'].map(s => db.getProductBySku(s));
+    const [blue, black] = [await db.getProductBySku('CAP-01-DARKBL'), await db.getProductBySku('CAP-01-DARKBL-2')];
     assert.deepEqual([blue.price, black.price], [11, 12], 'a size with its own price keeps it');
     assert.equal(black.priceTiers[0].price, 9);
 
     await request('PUT', '/api/v1/products/CAP-01-DARKBL-2', { ...m, body: { active: false } });
     const back = await add({ options: [{ Colour: 'Dark Black', price: 13 }] });
     assert.equal(back.data.variants[0].sku, 'CAP-01-DARKBL-2', 'a removed size comes back as itself');
-    assert.equal(db.getProductBySku('CAP-01-DARKBL-2').price, 13);
+    assert.equal((await db.getProductBySku('CAP-01-DARKBL-2')).price, 13);
     const sup = await request('POST', '/api/v1/suppliers', { ...m, body: { name: 'Cap Co' } });
     assert.equal((await request('POST', '/api/v1/purchase-orders', { ...m, body: { supplierId: sup.data.supplier.id, lines: [{ sku: 'CAP-01', qty: 1 }] } })).status, 409);
 });
@@ -694,7 +712,7 @@ test('price breaks and customer-group prices: the lowest applies, and only manag
         subtotal: qq.subtotal, discount: 0, tax: qq.tax, total: qq.total, paymentDetails: [{ method: 'Cash', amount: qq.total }] };
     const ok = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: sale });
     assert.equal(ok.status, 201, JSON.stringify(ok.data));
-    const fullPrice = db.quote([{ sku: 'TEE-01-M', qty: 1 }]);
+    const fullPrice = await db.quote([{ sku: 'TEE-01-M', qty: 1 }]);
     const wrong = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: { ...sale, txId: 'GRP-2', customerId: undefined } });
     assert.equal(wrong.data.code, 'PRICE_MISMATCH', 'group price without the customer is refused');
     assert.equal(wrong.data.expected.total, fullPrice.total);
@@ -708,31 +726,32 @@ test('bundles: priced as one, stock comes from the parts, refunds put the parts 
     assert.equal((await request('POST', '/api/v1/products/GIFT-SET/adjust', { token: ctx.manager, body: { delta: 1, reason: 'received' } })).status, 409);
     const products = (await request('GET', '/api/v1/products', { token: ctx.cashier })).data.products;
     const set = products.find(p => p.sku === 'GIFT-SET');
-    const maker = db.branchStock(db.getProductBySku('CMP-001'), 'MAIN');
-    const mugs = db.branchStock(db.getProductBySku('CMS-005'), 'MAIN');
+    const seenByManager = (await request('GET', '/api/v1/products', { token: ctx.manager })).data.products.find(p => p.sku === 'GIFT-SET');
+    const maker = await db.branchStock(await db.getProductBySku('CMP-001'), 'MAIN');
+    const mugs = await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN');
     assert.equal(set.stockByBranch.MAIN, Math.min(maker, Math.floor(mugs / 2)));
-    assert.equal(set.cost, Math.round((db.getProductBySku('CMP-001').cost + 2 * db.getProductBySku('CMS-005').cost) * 100) / 100);
+    assert.equal(seenByManager.cost, Math.round(((await db.getProductBySku('CMP-001')).cost + 2 * (await db.getProductBySku('CMS-005')).cost) * 100) / 100);
 
     const setParts = bundle => request('PUT', '/api/v1/products/GIFT-SET', { token: ctx.manager, body: { bundle } });
     assert.equal((await setParts([{ sku: 'CMP-001', qty: 1 }])).status, 200, 'contents can change while the parts are in stock');
     assert.equal((await setParts(null)).status, 200);
-    assert.equal(db.getProductBySku('GIFT-SET').stock, 0, 'no phantom stock once it is a normal product');
+    assert.equal((await db.getProductBySku('GIFT-SET')).stock, 0, 'no phantom stock once it is a normal product');
     assert.equal((await setParts([{ sku: 'CMP-001', qty: 1 }, { sku: 'CMS-005', qty: 2 }])).status, 200);
 
-    const q = db.quote([{ sku: 'GIFT-SET', qty: 1 }]);
+    const q = await db.quote([{ sku: 'GIFT-SET', qty: 1 }]);
     assert.equal(q.lines[0].price, 150);
     const sale = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: {
         txId: 'SET-1', registerId: 'PR-01', items: [{ sku: 'GIFT-SET', qty: 1 }], subtotal: q.subtotal, discount: 0, tax: q.tax, total: q.total,
         paymentDetails: [{ method: 'Cash', amount: q.total }] } });
     assert.equal(sale.status, 201, JSON.stringify(sale.data));
-    assert.equal(db.branchStock(db.getProductBySku('CMP-001'), 'MAIN'), maker - 1);
-    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2);
+    assert.equal(await db.branchStock(await db.getProductBySku('CMP-001'), 'MAIN'), maker - 1);
+    assert.equal(await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2);
 
     const refund = await request('POST', `/api/v1/orders/${sale.data.order.receiptNo}/refund`, { token: ctx.manager, body: {
         lines: [{ sku: 'GIFT-SET', qty: 1 }], reason: 'Unwanted gift', method: 'Cash', restock: true, registerId: 'PR-01' } });
     assert.equal(refund.status, 201, JSON.stringify(refund.data));
-    assert.equal(db.branchStock(db.getProductBySku('CMP-001'), 'MAIN'), maker);
-    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), mugs);
+    assert.equal(await db.branchStock(await db.getProductBySku('CMP-001'), 'MAIN'), maker);
+    assert.equal(await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN'), mugs);
     await request('POST', `/api/v1/shifts/${ctx.prShift}/close`, { token: ctx.cashier, body: { countedCash: 0 } });
 });
 
@@ -771,14 +790,14 @@ test('M-Pesa: settings are admin-only and secrets never come back', async () => 
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(r.data.settings.mpesa.consumerKey, '••••••');
     assert.ok(!JSON.stringify(r.data).includes('cs_secret'));
-    const stored = fs.readFileSync(process.env.OMNIPOS_DB_FILE, 'utf8');
-    assert.ok(!stored.includes('cs_secret') && !stored.includes('pk_secret'), 'credentials are encrypted at rest');
-    assert.equal(db.paymentConfig('mpesa').passkey, 'pk_secret');
+    const stored = await rawText('SELECT state FROM stores');
+    assert.ok(stored.includes('paymentSettings') && !stored.includes('cs_secret') && !stored.includes('pk_secret'), 'credentials are encrypted at rest');
+    assert.equal((await db.paymentConfig('mpesa')).passkey, 'pk_secret');
 });
 
 test('M-Pesa: a Mobile Money sale needs a confirmed prompt; confirmations are single-use and amount-checked', async () => {
     const shift = await request('POST', '/api/v1/shifts/open', { token: ctx.cashier, body: { registerId: 'MP-01', openingFloat: 0 } });
-    const q = db.quote([{ sku: 'CMS-005', qty: 1 }]);
+    const q = await db.quote([{ sku: 'CMS-005', qty: 1 }]);
     const sale = (txId, reference) => request('POST', '/api/v1/orders', { token: ctx.cashier, body: {
         txId, registerId: 'MP-01', items: [{ sku: 'CMS-005', qty: 1 }], subtotal: q.subtotal, discount: 0, tax: q.tax, total: q.total,
         paymentDetails: [{ method: 'Mobile Money', amount: q.total, reference }] } });
@@ -794,7 +813,7 @@ test('M-Pesa: a Mobile Money sale needs a confirmed prompt; confirmations are si
     assert.equal(sent.Amount, Math.ceil(q.total));
     assert.equal(Buffer.from(sent.Password, 'base64').toString(), `174379pk_secret${sent.Timestamp}`);
     assert.ok(push.data.intent.phone.includes('•'), 'phone masked');
-    const intent = db.getIntent(push.data.intent.id);
+    const intent = await db.getIntent(push.data.intent.id);
 
     // Still waiting: Daraja answers "being processed".
     assert.equal((await request('GET', `/api/v1/payments/${intent.id}`, { token: ctx.cashier })).data.intent.status, 'pending');
@@ -805,11 +824,11 @@ test('M-Pesa: a Mobile Money sale needs a confirmed prompt; confirmations are si
     const callback = amount => ({ Body: { stkCallback: { MerchantRequestID: 'm1', CheckoutRequestID: intent.checkoutRequestId, ResultCode: 0, ResultDesc: 'ok',
         CallbackMetadata: { Item: [{ Name: 'Amount', Value: amount }, { Name: 'MpesaReceiptNumber', Value: 'SKL7ABC123' }, { Name: 'PhoneNumber', Value: 254712345678 }] } } } });
     await request('POST', cbPath('0'.repeat(48)), { body: callback(intent.amount) });
-    assert.equal(db.getIntent(intent.id).status, 'pending');
+    assert.equal((await db.getIntent(intent.id)).status, 'pending');
     const ok = await request('POST', cbPath(intent.callbackToken), { body: callback(intent.amount) });
     assert.equal(ok.data.ResultCode, 0);
-    assert.equal(db.getIntent(intent.id).status, 'confirmed');
-    assert.equal(db.getIntent(intent.id).receipt, 'SKL7ABC123');
+    assert.equal((await db.getIntent(intent.id)).status, 'confirmed');
+    assert.equal((await db.getIntent(intent.id)).receipt, 'SKL7ABC123');
 
     const paid = await sale('MP-SALE-2', intent.id);
     assert.equal(paid.status, 201, JSON.stringify(paid.data));
@@ -818,9 +837,9 @@ test('M-Pesa: a Mobile Money sale needs a confirmed prompt; confirmations are si
 
     // Wrong amount in the callback fails the payment and raises an alert.
     const push2 = await request('POST', '/api/v1/payments/mpesa', { token: ctx.cashier, body: { amount: 50, phone: '+254712345678' } });
-    const i2 = db.getIntent(push2.data.intent.id);
+    const i2 = await db.getIntent(push2.data.intent.id);
     await request('POST', `/api/v1/payments/mpesa/callback/main/${i2.id}/${i2.callbackToken}`, { body: { Body: { stkCallback: { CheckoutRequestID: i2.checkoutRequestId, ResultCode: 0, ResultDesc: 'ok', CallbackMetadata: { Item: [{ Name: 'Amount', Value: 1 }] } } } } });
-    assert.equal(db.getIntent(i2.id).status, 'failed');
+    assert.equal((await db.getIntent(i2.id)).status, 'failed');
 
     // Without a callback, the status check confirms it.
     const push3 = await request('POST', '/api/v1/payments/mpesa', { token: ctx.cashier, body: { amount: 20, phone: '0712345678' } });
@@ -845,7 +864,7 @@ test('online store: API keys, catalog, click-and-collect with server prices, and
     const key = k.data.key.key;
     assert.match(key, /^opk_main_/);
     assert.ok(!JSON.stringify((await request('GET', '/api/v1/api-keys', { token: ctx.admin })).data).includes(key), 'full key shown once');
-    assert.ok(!fs.readFileSync(process.env.OMNIPOS_DB_FILE, 'utf8').includes(key), 'only a hash is stored');
+    assert.ok(!(await rawText('SELECT doc FROM api_keys')).includes(key), 'only a hash is stored');
 
     assert.equal((await request('GET', '/api/v1/online/catalog', { headers: { 'X-Api-Key': 'opk_main_' + 'x'.repeat(30) } })).status, 401);
     assert.equal((await request('GET', '/api/v1/online/catalog', { token: ctx.admin })).status, 401, 'staff tokens are not API keys');
@@ -864,17 +883,17 @@ test('online store: API keys, catalog, click-and-collect with server prices, and
     const secret = settings.data.settings.webhookSecret;
     assert.ok(secret);
 
-    const mugs = db.branchStock(db.getProductBySku('CMS-005'), 'MAIN');
+    const mugs = await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN');
     const order = { externalId: 'WC-1001', customer: { name: 'Online Olive', phone: '+254722000333' }, items: [{ sku: 'CMS-005', qty: 2, price: 0.01 }], fulfilment: 'pickup', branchId: 'MAIN', paid: true, paymentReference: 'stripe_pi_1' };
     const placed = await request('POST', '/api/v1/online/orders', { headers: { 'X-Api-Key': key }, body: order });
     assert.equal(placed.status, 201, JSON.stringify(placed.data));
     assert.equal(placed.data.order.status, 'awaiting_pickup');
-    assert.equal(placed.data.order.items[0].price, db.getProductBySku('CMS-005').price, 'price from the catalog, not the website');
+    assert.equal(placed.data.order.items[0].price, (await db.getProductBySku('CMS-005')).price, 'price from the catalog, not the website');
     assert.equal(placed.data.order.balanceDue, 0);
-    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2, 'stock reserved at the branch');
+    assert.equal(await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2, 'stock reserved at the branch');
     const again = await request('POST', '/api/v1/online/orders', { headers: { 'X-Api-Key': key }, body: order });
     assert.equal(again.data.alreadyProcessed, true);
-    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2, 'resending does not reserve twice');
+    assert.equal(await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN'), mugs - 2, 'resending does not reserve twice');
 
     // Webhooks are batched per store (an earlier sale may already have one queued), so wait for it.
     for (let i = 0; i < 50 && !hooks.length; i++) await new Promise(r => setTimeout(r, 100));
@@ -900,10 +919,10 @@ test('online store: API keys, catalog, click-and-collect with server prices, and
     assert.equal(unpaid.data.order.balanceDue, unpaid.data.order.total);
     assert.equal((await request('POST', `/api/v1/online-orders/${r2}/collect`, { token: ctx.cashier })).data.code, 'BALANCE_DUE');
     assert.equal((await request('POST', `/api/v1/online-orders/${r2}/cancel`, { token: ctx.cashier, body: { reason: 'No-show' } })).status, 403);
-    const before = db.branchStock(db.getProductBySku('CMS-005'), 'MAIN');
+    const before = await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN');
     const cancelled = await request('POST', `/api/v1/online-orders/${r2}/cancel`, { token: ctx.manager, body: { reason: 'No-show' } });
     assert.equal(cancelled.data.order.status, 'cancelled');
-    assert.equal(db.branchStock(db.getProductBySku('CMS-005'), 'MAIN'), before + 2);
+    assert.equal(await db.branchStock(await db.getProductBySku('CMS-005'), 'MAIN'), before + 2);
 
     const revoked = await request('POST', `/api/v1/api-keys/${k.data.key.id}/revoke`, { token: ctx.admin });
     assert.equal(revoked.status, 200);
@@ -912,7 +931,7 @@ test('online store: API keys, catalog, click-and-collect with server prices, and
 
 test('assistant: managers only; explains setup when the SDK or key is missing', async () => {
     assert.equal((await request('POST', '/api/v1/assistant', { token: ctx.cashier, body: { question: 'How are sales?' } })).status, 403);
-    const ctxJson = require('./assistant').businessContext(db);
+    const ctxJson = await inMain(d => require('./assistant').businessContext(d));
     assert.ok(ctxJson.last30Days.salesCount > 0);
     assert.ok(!JSON.stringify(ctxJson).includes('+254'), 'no customer phone numbers are sent');
     const r = await request('POST', '/api/v1/assistant', { token: ctx.manager, body: { question: 'How are sales?' } });
@@ -927,8 +946,8 @@ test('assistant: managers only; explains setup when the SDK or key is missing', 
 // ---------------------------------------------------------------- multi-store hosting
 
 test('operators sign in to the platform; staff tokens cannot use platform routes', async () => {
-    assert.throws(() => stores.addOperator('ops@example.test', 'Ops', 'short'), /12 characters/);
-    stores.addOperator('ops@example.test', 'Ops', 'correct horse battery');
+    await assert.rejects(stores.addOperator('ops@example.test', 'Ops', 'short'), /12 characters/);
+    await stores.addOperator('ops@example.test', 'Ops', 'correct horse battery');
     assert.equal((await request('POST', '/api/v1/platform/login', { body: { email: 'ops@example.test', password: 'wrong password!!' } })).status, 401);
     const ok = await request('POST', '/api/v1/platform/login', { body: { email: 'ops@example.test', password: 'correct horse battery' } });
     assert.equal(ok.status, 200);
@@ -1016,9 +1035,290 @@ test('self-serve signup is off unless enabled', async () => {
     assert.ok(r.data.store.daysLeft >= 13);
 });
 
-test('each store gets a daily backup', async () => {
-    const dir = path.join(tmpDir, 'backups', 'pos_database');
-    assert.ok(fs.existsSync(dir) && fs.readdirSync(dir).some(f => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)));
+test('backups: saved when something changed, private, and only the newest 14 kept', async () => {
+    const file = await backups.backup();
+    assert.ok(file);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'only the server account can read it');
+    assert.equal(await backups.backup(), null, 'nothing changed, so no second copy');
+    await db.addAuditLog('SYSTEM', 'Backup test', 'SYSTEM');
+    assert.notEqual(await backups.backup(), null);
+    for (let i = 0; i < 16; i++) fs.writeFileSync(path.join(backups.DIR, `omnipos-2020-01-${String(i + 1).padStart(2, '0')}T00-00-00-000Z-0123456789ab.dump`), '');
+    await backups.backup({ always: true });
+    assert.equal(backups.list().length, 14);
+    assert.ok(backups.list().includes(path.basename(file)), 'the oldest go first');
+    await assert.rejects(backups.restore(file), /Stop the OmniPOS server first/);
+});
+
+// ---------------------------------------------------------------- holes found in the December 2026 audit
+
+const openReg = (registerId, openingFloat = 0) => request('POST', '/api/v1/shifts/open', { token: ctx.cashier, body: { registerId, openingFloat } });
+
+test('approval tokens only approve: they are not a sign-in, work once, and only for the cashier who asked', async () => {
+    const token = await approval();
+    assert.equal((await request('GET', '/api/v1/orders', { token })).status, 401, 'cannot be used to sign in');
+    assert.equal((await request('POST', '/api/v1/staff/EMP-903/reset-pin', { token, body: { pin: '8642' } })).status, 401);
+    assert.equal((await request('POST', '/api/v1/auth/verify-pin', { body: { pin: '8152', requiredRole: 'Manager' } })).status, 401, 'needs a signed-in register');
+
+    const shift = (await openReg('SEC-00', 100)).data.shift;
+    const payOut = approvalToken => request('POST', `/api/v1/shifts/${shift.id}/cash`, { token: ctx.cashier, headers: { 'X-Approval-Token': approvalToken }, body: { type: 'out', amount: 5, reason: 'Milk' } });
+    const first = await payOut(token);
+    assert.ok(first.status < 300, JSON.stringify(first.data));
+    assert.equal((await payOut(token)).data.code, 'APPROVAL_INVALID', 'a used approval is spent');
+    const signIn = await request('POST', '/api/v1/auth/login', { body: { pin: '6047', storeCode: 'MAIN' } });
+    assert.equal((await payOut(signIn.data.token)).status, 403, 'a sign-in is not an approval');
+    await request('POST', `/api/v1/shifts/${shift.id}/close`, { token: ctx.cashier, body: { countedCash: 95 } });
+});
+
+test('gift cards and repayments paid by card need a manager', async () => {
+    await openReg('SEC-01');
+    const sell = headers => request('POST', '/api/v1/gift-cards', { token: ctx.cashier, headers, body: { amount: 500, method: 'Card', registerId: 'SEC-01' } });
+    assert.equal((await sell()).data.code, 'APPROVAL_REQUIRED');
+    const ok = await sell({ 'X-Approval-Token': await approval() });
+    assert.equal(ok.status, 201, JSON.stringify(ok.data));
+
+    // Spaces don't make one card into two.
+    const number = ok.data.giftCard.number;
+    const q = await db.quote([{ sku: 'CMS-005', qty: 1 }]);
+    const stock = (await db.getProductBySku('CMS-005')).stock;
+    const split = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: { ...await saleBody('SEC-GC', [{ sku: 'CMS-005', qty: 1 }]), registerId: 'SEC-01', paymentDetails: [
+        { method: 'Gift Card', amount: 10, reference: number }, { method: 'Gift Card', amount: Math.round((q.total - 10) * 100) / 100, reference: `${number.slice(0, 4)} ${number.slice(4)}` }] } });
+    assert.equal(split.status, 201, JSON.stringify(split.data));
+    assert.equal((await db.getProductBySku('CMS-005')).stock, stock - 1);
+});
+
+test('refunds: one item cannot be refunded twice in a request, and account sales go back to the account', async () => {
+    const refund = (receipt, lines, method = 'Cash') => request('POST', `/api/v1/orders/${receipt}/refund`, { token: ctx.manager, body: { lines, reason: 'Test', method, registerId: 'SEC-01' } });
+    const sold = await request('POST', '/api/v1/orders', { token: ctx.cashier, body: { ...await saleBody('SEC-R1', [{ sku: 'CMP-001', qty: 1 }, { sku: 'CMS-005', qty: 2 }]), registerId: 'SEC-01' } });
+    assert.equal(sold.status, 201, JSON.stringify(sold.data));
+    assert.equal((await refund(sold.data.order.receiptNo, [{ sku: 'CMP-001', qty: 1 }, { sku: 'CMP-001', qty: 1 }])).status, 409);
+    assert.equal((await refund(sold.data.order.receiptNo, [{ sku: 'CMP-001', qty: 1 }])).status, 201);
+
+    const c = (await request('POST', '/api/v1/customers', { token: ctx.manager, body: { name: 'Account Ada', phone: '+254733000111' } })).data.customer;
+    await request('PUT', `/api/v1/customers/${c.id}`, { token: ctx.manager, body: { creditLimit: 500 } });
+    const body = await saleBody('SEC-R2', [{ sku: 'CMS-005', qty: 1 }], { registerId: 'SEC-01', customerId: c.id });
+    body.paymentDetails = [{ method: 'On Account', amount: body.total }];
+    const credit = await request('POST', '/api/v1/orders', { token: ctx.cashier, body });
+    assert.equal(credit.status, 201, JSON.stringify(credit.data));
+    assert.equal((await db.getCustomer(c.id)).accountBalance, body.total);
+    assert.equal((await refund(credit.data.order.receiptNo, [{ sku: 'CMS-005', qty: 1 }])).data.code, 'REFUND_TO_ACCOUNT', 'no cash for goods that were never paid for');
+    assert.equal((await refund(credit.data.order.receiptNo, [{ sku: 'CMS-005', qty: 1 }], 'On Account')).status, 201);
+    assert.equal((await db.getCustomer(c.id)).accountBalance, 0);
+    assert.equal((await refund(sold.data.order.receiptNo, [{ sku: 'CMS-005', qty: 1 }], 'On Account')).status >= 400, true, 'a cash sale cannot be refunded to an account');
+});
+
+test('registers cannot write entries that look like the server\'s own', async () => {
+    const r = await request('POST', '/api/v1/audit', { token: ctx.cashier, body: { category: 'SECURITY', action: 'PIN reset approved' } });
+    assert.equal(r.data.entry.category, 'REGISTER');
+});
+
+test('online: a phone number typed on the website does not unlock that customer\'s prices', async () => {
+    const c = (await request('POST', '/api/v1/customers', { token: ctx.manager, body: { name: 'Trade Tom', phone: '+254733000222' } })).data.customer;
+    const prices = groupPrices => inMain(async d => {
+        (await d.getCustomer(c.id)).group = 'Wholesale';
+        const product = d.getProductBySku('CMS-005');
+        const was = product.groupPrices;
+        product.groupPrices = groupPrices;
+        return { was, price: product.price };
+    });
+    const p = await prices({ Wholesale: 1 });
+    const key = (await request('POST', '/api/v1/api-keys', { token: ctx.admin, body: { name: 'Audit' } })).data.key;
+    const r = await request('POST', '/api/v1/online/orders', { headers: { 'X-Api-Key': key.key }, body: { externalId: 'SEC-W1', customer: { name: 'X', phone: '+254733000222' }, items: [{ sku: 'CMS-005', qty: 1 }], fulfilment: 'pickup', branchId: 'MAIN' } });
+    await prices(p.was);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.order.items[0].price, p.price);
+    await request('POST', `/api/v1/api-keys/${key.id}/revoke`, { token: ctx.admin });
+});
+
+test('webhooks cannot reach the server\'s own network', async () => {
+    const { isPrivateAddress, sendWebhook } = require('./webhook');
+    for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1', '64:ff9b::a00:1', '2002:a00:1::']) assert.ok(isPrivateAddress(ip), ip);
+    for (const ip of ['8.8.8.8', '41.90.0.1', '2606:4700::1111']) assert.ok(!isPrivateAddress(ip), ip);
+    delete process.env.OMNIPOS_ALLOW_LOCAL_WEBHOOKS;
+    try {
+        for (const webhookUrl of ['https://169.254.169.254/latest', 'https://localhost/x', 'https://[::1]/x', 'https://2130706433/', 'http://127.0.0.1:3000/', 'https://user:pw@example.com/']) {
+            assert.equal((await request('PUT', '/api/v1/online/settings', { token: ctx.admin, body: { webhookUrl } })).status, 400, webhookUrl);
+        }
+        await assert.rejects(sendWebhook('https://127.0.0.1/', '{}', {}), /public/);
+    } finally { process.env.OMNIPOS_ALLOW_LOCAL_WEBHOOKS = '1'; }
+});
+
+test('M-Pesa money that arrives after a cancel is kept and flagged', async () => {
+    const make = (extra = {}) => inMain(d => Object.assign(d.createIntent({ amount: 100, phone: '254712345678' }, 'EMP-903'), extra));
+    const pay = (intent, id, items) => request('POST', `/api/v1/payments/mpesa/callback/main/${intent.id}/${intent.callbackToken}`, { body: { Body: { stkCallback: { CheckoutRequestID: id, ResultCode: 0, CallbackMetadata: { Item: items } } } } });
+    const items = [null, { Name: 'Amount', Value: 100 }, { Name: 'MpesaReceiptNumber', Value: 'LATE1' }];
+    const late = await make({ checkoutRequestId: 'CR-LATE', status: 'cancelled' });
+    await pay(late, 'CR-LATE', items);
+    assert.equal((await db.getIntent(late.id)).status, 'confirmed');
+    assert.equal((await db.getIntent(late.id)).receipt, 'LATE1');
+    assert.ok((await inMain(d => d.table('alerts').where())).some(a => /after the prompt was marked cancelled/.test(a.message)));
+    const early = await make(); // the callback beat the reply to our own request
+    await pay(early, 'CR-EARLY', items);
+    assert.equal((await db.getIntent(early.id)).status, 'confirmed');
+});
+
+test('an offline sale with an impossible date is kept, flagged and leaves reports working', async () => {
+    const tx = async (txId, soldAt) => ({ ...await saleBody(txId, [{ sku: 'CMS-005', qty: 1 }]), registerId: 'SEC-01', soldAt });
+    const r = await request('POST', '/api/v1/sync/batch', { token: ctx.cashier, body: { transactions: [await tx('SEC-T1', 'zzz'), await tx('SEC-T2', '2099-01-01T10:00:00Z'), await tx('R-000001', undefined)] } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.results.map(x => x.txId), ['SEC-T1', 'SEC-T2']);
+    assert.equal(r.data.rejected.length, 1, 'a transaction id that looks like a receipt number is refused');
+    assert.equal((await inMain(d => d.table('alerts').where())).filter(a => a.type === 'offline_sale' && /time it synced/.test(a.message)).length, 2);
+    const now = new Date().toISOString().slice(0, 10);
+    for (const id of ['SEC-T1', 'SEC-T2']) assert.equal((await db.findOrder(id)).soldAt.slice(0, 10), now);
+    assert.equal((await request('GET', '/api/v1/reports/summary', { token: ctx.manager })).status, 200);
+});
+
+test('cashiers do not see cost prices; two products cannot share a barcode', async () => {
+    const seen = (await request('GET', '/api/v1/products', { token: ctx.cashier })).data.products;
+    assert.ok(seen.every(p => !('cost' in p) && !('supplierId' in p)));
+    const put = (sku, body) => request('PUT', `/api/v1/products/${sku}`, { token: ctx.manager, body });
+    assert.equal((await put('CMP-001', { barcode: '6001234567890' })).status, 200);
+    const price = (await db.getProductBySku('CMS-005')).price;
+    assert.equal((await put('CMS-005', { price: 1, barcode: '6001234567890' })).status, 409);
+    assert.equal((await db.getProductBySku('CMS-005')).price, price, 'a refused change leaves nothing half done');
+});
+
+test('live updates open with a one-minute ticket, never the sign-in token, and hide costs from cashiers', async () => {
+    assert.equal((await request('GET', `/api/v1/events?ticket=${ctx.cashier}`)).status, 401);
+    const { ticket } = (await request('POST', '/api/v1/events/ticket', { token: ctx.cashier })).data;
+    assert.equal((await request('GET', '/api/v1/products', { token: ticket })).status, 401, 'the ticket opens nothing else');
+    let text = '';
+    const stream = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: PORT, path: `/api/v1/events?ticket=${ticket}`, agent: false }, resolve).on('error', reject));
+    assert.equal(stream.statusCode, 200);
+    stream.on('data', c => { text += c; });
+    stream.on('error', () => {});
+    await request('PUT', '/api/v1/products/CMS-005', { token: ctx.manager, body: { reorderLevel: 3 } });
+    for (let i = 0; i < 40 && !text.includes('CMS-005'); i++) await new Promise(r => setTimeout(r, 50));
+    stream.destroy();
+    assert.ok(text.includes('CMS-005'), 'update received');
+    assert.ok(!text.includes('"cost"'));
+});
+
+test('a sale that fails half way leaves nothing behind, and sending it again records it once', async () => {
+    const body = { ...await saleBody('SEC-DISK', [{ sku: 'CMS-005', qty: 1 }]), registerId: 'SEC-01' };
+    const state = () => inMain(async d => [d.getProductBySku('CMS-005').stock, d.state.counters.receipt, d.state.audit.seq, await d.table('orders').count(), await d.table('stockMovements').count()]);
+    const before = await state();
+    await assert.rejects(inMain(async d => { await d.createOrder(body, 'EMP-903'); throw new Error('power cut'); }), /power cut/);
+    assert.deepEqual(await state(), before);
+    const send = () => request('POST', '/api/v1/orders', { token: ctx.cashier, body });
+    const both = await Promise.all([send(), send(), send()]);
+    assert.equal(both.filter(r => r.data.idempotentReplay).length, 2, JSON.stringify(both.map(r => r.data)));
+    assert.equal((await db.getProductBySku('CMS-005')).stock, before[0] - 1);
+});
+
+test('a different sale under an old transaction id is refused, not taken for a repeat', async () => {
+    const body = { ...await saleBody('SEC-DISK', [{ sku: 'CMS-005', qty: 2 }]), registerId: 'SEC-01' };
+    assert.equal((await request('POST', '/api/v1/orders', { token: ctx.cashier, body })).data.code, 'TX_REUSED');
+});
+
+test('changing your PIN cannot be used to discover someone else\'s', async () => {
+    const add = await request('POST', '/api/v1/staff', { token: ctx.admin, body: { name: 'Guessing Gus', email: 'gus@example.test', role: 'Cashier', pin: '5820' } });
+    assert.equal(add.status, 201, JSON.stringify(add.data));
+    let token = await signIn('5820', '5821');
+    let current = '5821', found = false, stopped = false;
+    for (let i = 0; i < 12 && !found && !stopped; i++) {
+        const newPin = i === 11 ? '8152' : String(6310 + i * 2);
+        const r = await request('POST', '/api/v1/auth/change-pin', { token, body: { currentPin: current, newPin } });
+        if (r.status === 429) stopped = true;
+        if (r.status === 409) found = true;
+        if (r.data && r.data.token) { token = r.data.token; current = newPin; }
+    }
+    assert.ok(stopped && !found);
+});
+
+test('behind a proxy, wrong PINs lock only the shop that typed them, and signing in does not reset the count', async () => {
+    process.env.OMNIPOS_TRUST_PROXY = '1';
+    try {
+        const login = (pin, ip) => request('POST', '/api/v1/auth/login', { headers: { 'X-Forwarded-For': `9.9.9.9, ${ip}` }, body: { pin, storeCode: 'MAIN' } });
+        let r;
+        for (let i = 0; i < 8; i++) r = await login(i === 3 ? '6047' : '0000', '41.90.1.1');
+        assert.equal(r.status, 429);
+        assert.equal((await login('6047', '41.90.2.2')).status, 200, 'another shop still signs in');
+    } finally { delete process.env.OMNIPOS_TRUST_PROXY; }
+});
+
+test('starting PINs are noticed before the server is opened to the network', async () => {
+    assert.deepEqual(await stores.storesWithDefaultPins(), [], 'everyone active has chosen a PIN');
+    const flip = (from, to) => inMain(d => { d.lists.users.find(x => x.mustChangePin && x.status === from).status = to; });
+    await flip('Inactive', 'Active');
+    assert.deepEqual(await stores.storesWithDefaultPins(), ['MAIN']);
+    await flip('Active', 'Inactive');
+});
+
+// ---------------------------------------------------------------- the database
+
+test('an approval is spent only when the action it allowed is saved', async () => {
+    const shift = (await openReg('DB-00', 20)).data.shift;
+    const token = await approval();
+    const payOut = amount => request('POST', `/api/v1/shifts/${shift.id}/cash`, { token: ctx.cashier, headers: { 'X-Approval-Token': token }, body: { type: 'out', amount, reason: 'Milk' } });
+    assert.equal((await payOut(-5)).status, 400);
+    const both = await Promise.all([payOut(5), payOut(5)]);
+    assert.deepEqual(both.map(r => r.data.code || 'ok').sort(), ['APPROVAL_INVALID', 'ok'], 'used at the same moment, it still works once');
+});
+
+test('a busy shop never holds up another, and a shop is only ever changed by one sale at a time', async () => {
+    let release;
+    const held = inMain(() => new Promise(resolve => { release = resolve; }));
+    await new Promise(r => setTimeout(r, 50));
+    let mainDone = false;
+    const waiting = inMain(d => { d.addAuditLog('SYSTEM', 'waited', 'SYSTEM'); mainDone = true; });
+    const other = await storage.withStore(ctx.storeB, 'write', d => { d.addAuditLog('SYSTEM', 'did not wait', 'SYSTEM'); return 'saved'; });
+    assert.equal(other, 'saved');
+    assert.equal((await request('GET', '/api/v1/products', { token: ctx.manager })).status, 200, 'reading is not held up either');
+    assert.equal(mainDone, false);
+    release();
+    await Promise.all([held, waiting]);
+
+    const before = (await db.getProductBySku('CMS-005')).stock;
+    await request('POST', '/api/v1/products/CMS-005/adjust', { token: ctx.manager, body: { delta: 20, reason: 'received' } });
+    const bodies = await Promise.all(Array.from({ length: 12 }, async (_, i) => await saleBody(`DB-RUSH-${i}`, [{ sku: 'CMS-005', qty: 1 }], { registerId: 'SEC-01' })));
+    const sold = await Promise.all(bodies.map(body => request('POST', '/api/v1/orders', { token: ctx.cashier, body })));
+    assert.ok(sold.every(r => r.status === 201), JSON.stringify(sold.find(r => r.status !== 201)));
+    assert.equal(new Set(sold.map(r => r.data.order.receiptNo)).size, 12, 'every receipt number is different');
+    assert.equal((await db.getProductBySku('CMS-005')).stock, before + 20 - 12);
+    assert.equal((await db.verifyAuditChain()).valid, true);
+});
+
+test('text no database can hold is cleaned, not refused', async () => {
+    const r = await request('POST', '/api/v1/customers', { token: ctx.manager, raw: '{"name":"Odd \\ud83d Name\\u0000","phone":"+254733000444"}' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal((await request('GET', '/api/v1/exports/customers.csv', { token: ctx.manager })).status, 200);
+});
+
+test('the old JSON files copy across exactly, once, and are left as they were', async () => {
+    const { importAll } = require('./db-import');
+    const from = path.join(tmpDir, 'old');
+    const file = path.join(from, 'pos_database.json');
+    fs.mkdirSync(from);
+    const old = await inMain(async d => {
+        const newest = name => d.table(name).where();
+        const { audit, ...state } = d.state;
+        return { version: 3, ...state, ...Object.fromEntries(['products', 'promotions', 'users', 'branches', 'suppliers', 'apiKeys'].map(n => [n, d.lists[n]])),
+            orders: await newest('orders'), refunds: await newest('refunds'), shifts: await newest('shifts'), auditLogs: await newest('auditLogs'), stockMovements: await newest('stockMovements'),
+            alerts: await newest('alerts'), customers: (await newest('customers')).reverse(), giftCards: (await newest('giftCards')).reverse(), customerLedger: await newest('customerLedger') };
+    });
+    // Older entries of a full log live in a file of their own.
+    const archived = old.auditLogs.splice(-10).reverse();
+    fs.writeFileSync(path.join(from, 'pos_database.audit-archive.jsonl'), archived.map(e => `${JSON.stringify(e)}\n`).join(''));
+    fs.writeFileSync(file, JSON.stringify(old));
+    const text = fs.readFileSync(file, 'utf8');
+    await assert.rejects(importAll(from, { log: () => {} }), /already has shops/);
+
+    // An empty database of its own, inside the same server.
+    await storage.query('CREATE DATABASE import_test');
+    const c = storage.connectionInfo();
+    const script = `const s=require('./storage');const {importAll}=require('./db-import');(async()=>{await s.connect();
+        await importAll(process.argv[1],{check:true,log(){}});const empty=(await s.query('SELECT 1 FROM stores')).rows.length;
+        const r=await importAll(process.argv[1],{log(){}});await s.withStore('main','write',d=>{d.addAuditLog('SYSTEM','after the copy','SYSTEM')});
+        const v=await s.withStore('main','read',d=>d.verifyAuditChain());console.log(JSON.stringify({empty,r,v}));await s.close()})().catch(e=>{console.error(e);process.exit(1)})`;
+    const out = await require('util').promisify(require('child_process').execFile)(process.execPath, ['-e', script, from], { cwd: __dirname, env: { ...process.env, DATABASE_URL: `postgresql://${c.user}@/import_test?host=${encodeURIComponent(c.host)}&port=${c.port}` } });
+    const { empty, r: [report], v } = JSON.parse(out.stdout);
+    assert.equal(empty, 0, '--check keeps nothing');
+    assert.deepEqual(report.database, report.file);
+    assert.equal(report.database.Sales, old.orders.length);
+    assert.equal(report.database['Audit chain'], 'intact');
+    assert.equal(v.valid, true, JSON.stringify(v));
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
 });
 
 test('guessing gift card numbers locks the client out', async () => {
@@ -1033,21 +1333,33 @@ test('repeated wrong PINs lock the client out', async () => {
     assert.equal(last.status, 429);
 });
 
+const TEST_LIMIT_MS = 60000;
+const limited = fn => {
+    let timer;
+    return Promise.race([fn(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took too long')), TEST_LIMIT_MS); })]).finally(() => clearTimeout(timer));
+};
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop().finally(() => process.exit(1))); // don't leave its database running
+
 (async () => {
+    await start({ durable: false }); // throwaway data doesn't need to survive a power cut
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     PORT = server.address().port;
     let failed = 0;
     for (const t of tests) {
         try {
-            await t.fn();
+            await limited(t.fn);
             console.log(`  ok   ${t.name}`);
         } catch (err) {
             failed++;
             console.log(`  FAIL ${t.name}\n       ${err.message}`);
         }
     }
-    server.close();
+    await stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
     console.log(`\n${tests.length - failed}/${tests.length} passed`);
     process.exit(failed ? 1 : 0);
-})();
+})().catch(async err => {
+    console.error(err);
+    await stop().catch(() => {});
+    process.exit(1);
+});

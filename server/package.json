@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node test.js"
+    "test": "node test.js",
+    "db:import": "node db-import.js"
   },
   "keywords": [
     "pos",
@@ -20,6 +21,7 @@
   "author": "OmniPOS Core Engineering",
   "license": "MIT",
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0"
+    "@anthropic-ai/sdk": "^1.25.0",
+    "pg": "^8.23.1"
   }
 }

@@ -132,55 +132,52 @@ const methods = {
         if (parentStock.length && !input.clearParentStock) {
             throw new HttpError(409, 'Move this product\'s stock onto its variants first: set its stock to zero, then add variants');
         }
-        if (this.data.products.some(p => p.bundle && p.bundle.some(part => part.sku === parent.sku))) {
+        if (this.lists.products.some(p => p.bundle && p.bundle.some(part => part.sku === parent.sku))) {
             throw new HttpError(409, `${parent.name} is part of a bundle. Take it out of the bundle first.`);
         }
         const branchId = this.branchFor(input.branchId, { strict: Boolean(input.branchId) });
         const optionKey = o => Object.entries(o).map(([k, v]) => `${k}=${v}`.toLowerCase()).sort().join('|');
-        return this.transaction(() => {
-            parentStock.forEach(([branch, n]) => {
-                const balance = this.changeStock(parent, branch, -n);
-                this.recordStockMovement(parent, -n, 'count', 'Moved to sizes and colours', actor, null, branch, balance);
-            });
-            const created = input.options.map(set => {
-                const { sku: ownSku, price: ownPrice, stock, barcode, ...opts } = set && typeof set === 'object' && !Array.isArray(set) ? set : {};
-                if (!Object.keys(opts).length || Object.keys(opts).length > 3) {
-                    throw new HttpError(400, 'Each option set needs 1 to 3 options, like { "Size": "M" }');
-                }
-                const options = Object.fromEntries(Object.entries(opts).map(([k, v]) => [cleanText(k, 20), cleanText(v, 30)]));
-                if (Object.entries(options).some(([k, v]) => !k || !v)) throw new HttpError(400, 'Option names and values cannot be empty');
-                if (stock !== undefined && (!Number.isInteger(stock) || stock < 0)) throw new HttpError(400, 'Opening stock must be a whole number');
-                const same = this.data.products.find(p => p.variantOf === parent.sku && optionKey(p.options || {}) === optionKey(options));
-                if (same && same.active !== false) throw new HttpError(409, `${same.name} already exists`);
-                if (same) { // removed earlier: bring it back rather than make a second one
-                    same.active = true;
-                    if (ownPrice !== undefined) this.updateProduct(same.sku, { price: ownPrice }, actor);
-                    if (stock) this.adjustStock(same.sku, stock, 'received', 'Opening stock', actor, branchId);
-                    return same;
-                }
-                const suffix = Object.values(options).map(v => v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)).join('-');
-                const label = Object.values(options).join(' / ');
-                let sku = cleanText(ownSku, 40).toUpperCase();
-                if (!sku) {
-                    // Short codes can clash ("Dark Blue" and "Dark Black"), so number the later ones.
-                    const base = `${parent.sku}-${suffix.replace(/^-+|-+$/g, '') || 'V'}`.slice(0, 36);
-                    sku = base;
-                    for (let n = 2; this.getProductBySku(sku); n++) sku = `${base}-${n}`;
-                }
-                const product = this.createProduct({ sku, name: `${parent.name} (${label})`, category: parent.category,
-                    price: ownPrice !== undefined ? ownPrice : parent.price, cost: parent.cost,
-                    reorderLevel: parent.reorderLevel, image: parent.image, barcode, stock, branchId }, actor, { deferSave: true });
-                product.variantOf = parent.sku;
-                product.options = options;
-                product.priceTiers = parent.priceTiers || [];
-                product.groupPrices = parent.groupPrices || {};
-                return product;
-            });
-            parent.hasVariants = true;
-            this.addAuditLog('INVENTORY', `${created.length} variant(s) added to ${parent.sku}`, actor, 'INFO', false);
-            this.save();
-            return { parent, variants: created };
+        parentStock.forEach(([branch, n]) => {
+            const balance = this.changeStock(parent, branch, -n);
+            this.recordStockMovement(parent, -n, 'count', 'Moved to sizes and colours', actor, null, branch, balance);
         });
+        const created = input.options.map(set => {
+            const { sku: ownSku, price: ownPrice, stock, barcode, ...opts } = set && typeof set === 'object' && !Array.isArray(set) ? set : {};
+            if (!Object.keys(opts).length || Object.keys(opts).length > 3) {
+                throw new HttpError(400, 'Each option set needs 1 to 3 options, like { "Size": "M" }');
+            }
+            const options = Object.fromEntries(Object.entries(opts).map(([k, v]) => [cleanText(k, 20), cleanText(v, 30)]));
+            if (Object.entries(options).some(([k, v]) => !k || !v)) throw new HttpError(400, 'Option names and values cannot be empty');
+            if (stock !== undefined && (!Number.isInteger(stock) || stock < 0)) throw new HttpError(400, 'Opening stock must be a whole number');
+            const same = this.lists.products.find(p => p.variantOf === parent.sku && optionKey(p.options || {}) === optionKey(options));
+            if (same && same.active !== false) throw new HttpError(409, `${same.name} already exists`);
+            if (same) { // removed earlier: bring it back rather than make a second one
+                same.active = true;
+                if (ownPrice !== undefined) this.updateProduct(same.sku, { price: ownPrice }, actor);
+                if (stock) this.adjustStock(same.sku, stock, 'received', 'Opening stock', actor, branchId);
+                return same;
+            }
+            const suffix = Object.values(options).map(v => v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)).join('-');
+            const label = Object.values(options).join(' / ');
+            let sku = cleanText(ownSku, 40).toUpperCase();
+            if (!sku) {
+                // Short codes can clash ("Dark Blue" and "Dark Black"), so number the later ones.
+                const base = `${parent.sku}-${suffix.replace(/^-+|-+$/g, '') || 'V'}`.slice(0, 36);
+                sku = base;
+                for (let n = 2; this.getProductBySku(sku); n++) sku = `${base}-${n}`;
+            }
+            const product = this.createProduct({ sku, name: `${parent.name} (${label})`, category: parent.category,
+                price: ownPrice !== undefined ? ownPrice : parent.price, cost: parent.cost,
+                reorderLevel: parent.reorderLevel, image: parent.image, barcode, stock, branchId }, actor);
+            product.variantOf = parent.sku;
+            product.options = options;
+            product.priceTiers = parent.priceTiers || [];
+            product.groupPrices = parent.groupPrices || {};
+            return product;
+        });
+        parent.hasVariants = true;
+        this.addAuditLog('INVENTORY', `${created.length} variant(s) added to ${parent.sku}`, actor);
+        return { parent, variants: created };
     },
 
     variantsOf(sku) {

@@ -344,6 +344,61 @@ async function openMpesaPrompt() {
     dialog.showModal();
 }
 
+/** M-Pesa for a gift card or repayment. Resolves to the confirmed payment's id, or null. */
+function confirmMpesa(amount, phone = "") {
+    return new Promise(resolve => {
+        const { dialog, body } = commerceDialog("mpesa-confirm-dialog", `M-Pesa · ${money(Math.ceil(amount))}`, "max-w-sm");
+        let id = null, timer = null, settled = false;
+        const finish = value => {
+            if (settled) return;
+            settled = true;
+            clearInterval(timer);
+            if (!value && id) apiJson(`/api/v1/payments/${id}/cancel`, { method: "POST" });
+            if (dialog.open) dialog.close();
+            resolve(value);
+        };
+        dialog.addEventListener("close", () => finish(null), { once: true });
+        body.innerHTML = `
+            <p class="text-sm text-on-surface-variant" data-role="status">The customer gets a prompt on their phone and enters their M-Pesa PIN.</p>
+            <form class="space-y-3" data-role="form">
+                <input type="tel" required inputmode="tel" maxlength="16" placeholder="07XX XXX XXX" value="${escapeHTML(phone)}" class="${INPUT} font-mono text-center text-lg" data-role="phone">
+                <button class="${BTN_PRIMARY}">Send prompt</button>
+            </form>`;
+        const status = text => { body.querySelector('[data-role="status"]').textContent = text; };
+        const form = body.querySelector('[data-role="form"]');
+        form.addEventListener("submit", async e => {
+            e.preventDefault();
+            form.classList.add("hidden");
+            const res = await apiJson("/api/v1/payments/mpesa", { method: "POST", body: JSON.stringify({ amount, phone: body.querySelector('[data-role="phone"]').value, registerId: REGISTER_ID }) });
+            if (!res.ok) { form.classList.remove("hidden"); status(res.data.error || "The prompt could not be sent."); return; }
+            id = res.data.intent.id;
+            status("Prompt sent. Waiting for the customer to enter their PIN…");
+            timer = setInterval(async () => {
+                const r = await apiJson(`/api/v1/payments/${id}`);
+                if (!r.ok || settled || r.data.intent.status === "pending") return;
+                if (r.data.intent.status === "confirmed") { finish(id); return; }
+                clearInterval(timer);
+                id = null;
+                form.classList.remove("hidden");
+                status(r.data.intent.description || "The payment didn't go through. Try again.");
+            }, 4000);
+        });
+        dialog.showModal();
+    });
+}
+
+/**
+ * Sends a payment taken outside a sale. M-Pesa is confirmed first when the store requires it;
+ * card and QR payments, which nothing here can check, need a manager.
+ */
+async function takeOutsidePayment(path, payload, label, phone) {
+    if (payload.method === "Mobile Money" && state.serverStore && state.serverStore.mpesaEnabled) {
+        payload.reference = await confirmMpesa(payload.amount, phone);
+        if (!payload.reference) return null;
+    }
+    return withApproval("Manager", label, token => apiJson(path, { method: "POST", body: JSON.stringify(payload), approvalToken: token }));
+}
+
 // =============================================================================
 // Online orders queue
 // =============================================================================
@@ -790,8 +845,8 @@ const endSessionFeatures = endSession;
 endSession = function () { endSessionFeatures(); updateFeatureVisibility(); renderStoreCodeLine(); };
 
 const connectEventsBase = connectEvents;
-connectEvents = function () {
-    connectEventsBase();
+connectEvents = async function () {
+    await connectEventsBase();
     if (!eventSource) return;
     eventSource.addEventListener("ONLINE_ORDER", () => {
         showToast("New online order. Open Online orders to pick it.", "info");

@@ -3,10 +3,11 @@
  * callback parsing. Credentials come from each store's payment settings.
  * OMNIPOS_MPESA_BASE_URL overrides the Safaricom host (used by the tests' fake server).
  */
+const crypto = require('crypto');
 const { HttpError } = require('../errors');
 
 const HOSTS = { sandbox: 'https://sandbox.safaricom.co.ke', production: 'https://api.safaricom.co.ke' };
-const tokens = new Map(); // consumerKey -> { token, expires }
+const tokens = new Map(); // hash of the credentials -> { token, expires }
 
 function baseUrl(env) {
     return process.env.OMNIPOS_MPESA_BASE_URL || HOSTS[env] || HOSTS.sandbox;
@@ -40,12 +41,14 @@ async function call(url, options) {
 }
 
 async function accessToken(cfg) {
-    const cached = tokens.get(cfg.consumerKey);
+    // Keyed on the whole credential: a store with only another store's key must not get its token.
+    const cacheKey = crypto.createHash('sha256').update(JSON.stringify([cfg.environment, cfg.consumerKey, cfg.consumerSecret])).digest('hex');
+    const cached = tokens.get(cacheKey);
     if (cached && cached.expires > Date.now()) return cached.token;
     const auth = Buffer.from(`${cfg.consumerKey}:${cfg.consumerSecret}`).toString('base64');
     const data = await call(`${baseUrl(cfg.environment)}/oauth/v1/generate?grant_type=client_credentials`, { headers: { Authorization: `Basic ${auth}` } });
     if (!data.access_token) throw new HttpError(502, 'M-Pesa did not return an access token. Check the consumer key and secret.');
-    tokens.set(cfg.consumerKey, { token: data.access_token, expires: Date.now() + (Number(data.expires_in) || 3599) * 1000 - 60000 });
+    tokens.set(cacheKey, { token: data.access_token, expires: Date.now() + (Number(data.expires_in) || 3599) * 1000 - 60000 });
     return data.access_token;
 }
 
@@ -102,7 +105,7 @@ async function stkQuery(cfg, checkoutRequestId) {
 function parseCallback(body) {
     const cb = body && body.Body && body.Body.stkCallback;
     if (!cb || !cb.CheckoutRequestID) return null;
-    const items = Object.fromEntries(((cb.CallbackMetadata && cb.CallbackMetadata.Item) || []).map(i => [i.Name, i.Value]));
+    const items = Object.fromEntries([].concat((cb.CallbackMetadata && cb.CallbackMetadata.Item) || []).filter(i => i && typeof i === 'object').map(i => [i.Name, i.Value]));
     return {
         checkoutRequestId: cb.CheckoutRequestID,
         success: String(cb.ResultCode) === '0',

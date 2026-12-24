@@ -2,7 +2,7 @@
 
 This compares the commercial POS checklist with what OmniPOS does. Status:
 **Have** = built and tested, **Partial** = some of it, **Missing** = not built.
-Round 3 built the customer, gift card, purchasing and back-office features. Round 4 (below each table) added multi-store hosting, branches, variants, M-Pesa, the online store API, the assistant and receipt printing. Round 5 added the setup screens for sizes and colours, bundles, price breaks and customer groups. `server/test.js`: 60/60 pass.
+Round 3 built the customer, gift card, purchasing and back-office features. Round 4 (below each table) added multi-store hosting, branches, variants, M-Pesa, the online store API, the assistant and receipt printing. Round 5 added the setup screens for sizes and colours, bundles, price breaks and customer groups. Round 6 was a security audit with speed and MVP checks (see `AUDIT.md`). `server/test.js`: 77/77 pass.
 
 ## Core POS
 
@@ -90,4 +90,5 @@ Round 3 built the customer, gift card, purchasing and back-office features. Roun
 ## Still open
 
 - #28–30 industry modules (restaurants, scales, salons): on request.
-- Card terminal integration, fiscal receipts (eTIMS), and a real database: see AUDIT.md, "Still needed before real trading".
+- Card terminal integration and fiscal receipts (eTIMS): see AUDIT.md, "Still needed before real trading".
+- ~~A real database.~~ Done 2026-12-23: PostgreSQL. A sale takes 24 ms with 100,000 past sales (was 646 ms), and shops don't hold each other up. See AUDIT.md, round 7.

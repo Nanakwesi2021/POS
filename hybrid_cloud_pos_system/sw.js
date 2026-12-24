@@ -1,4 +1,4 @@
-const CACHE_NAME = 'omnipos-cache-v6';
+const CACHE_NAME = 'omnipos-cache-v7';
 const ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,20 @@ const ASSETS = [
   './features.js',
   './product-setup.js',
   './platform.html',
+  './styles.css',
+  './fonts/fonts.css',
+  './fonts/ibm-plex-mono-latin-400-normal.woff2',
+  './fonts/ibm-plex-mono-latin-500-normal.woff2',
+  './fonts/ibm-plex-mono-latin-600-normal.woff2',
+  './fonts/ibm-plex-sans-latin-400-normal.woff2',
+  './fonts/ibm-plex-sans-latin-500-normal.woff2',
+  './fonts/ibm-plex-sans-latin-600-normal.woff2',
+  './fonts/ibm-plex-sans-latin-700-normal.woff2',
+  './fonts/ibm-plex-sans-latin-ext-400-normal.woff2',
+  './fonts/ibm-plex-sans-latin-ext-500-normal.woff2',
+  './fonts/ibm-plex-sans-latin-ext-600-normal.woff2',
+  './fonts/ibm-plex-sans-latin-ext-700-normal.woff2',
+  './fonts/material-symbols-outlined.woff2',
   './manifest.json',
   './pos_icon.png'
 ];
@@ -35,7 +49,7 @@ self.addEventListener('fetch', (e) => {
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   // The app shell and scripts are network-first so fixes reach registers on the next load; the cache covers offline.
-  if (request.mode === 'navigate' || url.pathname.endsWith('/index.html') || url.pathname.endsWith('.js')) {
+  if (request.mode === 'navigate' || url.pathname.endsWith('/index.html') || url.pathname.endsWith('.js') || url.pathname.endsWith('/styles.css')) {
     e.respondWith(
       fetch(request)
         .then((response) => {

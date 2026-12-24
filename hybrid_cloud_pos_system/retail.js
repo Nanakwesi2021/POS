@@ -279,7 +279,7 @@ renderRefundForm = function (target, order, refunds) {
             <form class="space-y-3 mt-3" data-role="form">
                 <input required maxlength="200" placeholder="Reason (required)" class="${INPUT}" data-f="reason">
                 <div class="flex gap-3 items-center flex-wrap">
-                    <select class="${INPUT} w-44" data-f="method">${["Cash", "Card", "Mobile Money", "QR", "Store Credit", "Gift Card"].map(m => `<option ${m === ((order.payments[0] || {}).method) ? "selected" : ""}>${m}</option>`).join("")}</select>
+                    <select class="${INPUT} w-44" data-f="method">${["Cash", "Card", "Mobile Money", "QR", "Store Credit", "Gift Card", ...(order.payments.some(p => p.method === "On Account") ? ["On Account"] : [])].map(m => `<option ${m === ((order.payments[0] || {}).method) ? "selected" : ""}>${m}</option>`).join("")}</select>
                     <input placeholder="Gift card number" class="${INPUT} w-48 font-mono hidden" data-f="reference">
                     <label class="flex items-center gap-2 text-sm"><input type="checkbox" checked data-f="restock"> Put items back in stock</label>
                 </div>
@@ -296,7 +296,7 @@ renderRefundForm = function (target, order, refunds) {
                     <label class="text-sm">If the customer pays more
                         <select class="${INPUT} mt-1" data-f="payMethod">${["Cash", "Card", "Mobile Money", "QR"].map(m => `<option>${m}</option>`).join("")}</select></label>
                     <label class="text-sm">If the customer gets money back
-                        <select class="${INPUT} mt-1" data-f="balanceMethod">${["Cash", "Card", "Mobile Money", "Store Credit"].map(m => `<option>${m}</option>`).join("")}</select></label>
+                        <select class="${INPUT} mt-1" data-f="balanceMethod">${["Cash", "Card", "Mobile Money", "Store Credit", ...(order.payments.some(p => p.method === "On Account") ? ["On Account"] : [])].map(m => `<option>${m}</option>`).join("")}</select></label>
                 </div>
                 <div class="flex justify-end"><button type="submit" class="${BTN_PRIMARY}">Exchange</button></div>
             </form>`,
@@ -364,7 +364,7 @@ renderRefundForm = function (target, order, refunds) {
                 if (!res.ok) { showToast(res.data.error || "Refund refused.", "error"); return; }
                 const r = res.data.refund;
                 addLogEntry(`Refund ${r.refundNo} of ${money(r.amount)} on ${order.receiptNo}.`);
-                done(`Refund <span class="font-mono">${escapeHTML(r.refundNo)}</span>: ${r.method === "Store Credit" ? `${money(r.amount)} added to store credit` : r.method === "Gift Card" ? `${money(r.amount)} loaded on the gift card` : `give the customer <strong>${money(r.amount)}</strong> by ${escapeHTML(r.method)}`}.`);
+                done(`Refund <span class="font-mono">${escapeHTML(r.refundNo)}</span>: ${r.method === "Store Credit" ? `${money(r.amount)} added to store credit` : r.method === "Gift Card" ? `${money(r.amount)} loaded on the gift card` : r.method === "On Account" ? `${money(r.amount)} taken off what the customer owes` : `give the customer <strong>${money(r.amount)}</strong> by ${escapeHTML(r.method)}`}.`);
                 return;
             }
             if (active === "exchange") {
@@ -462,7 +462,8 @@ async function openCustomerDetails(id) {
     const reopen = () => { openCustomerDetails(id); renderCustomersTable(); };
     const bind = (role, run) => { const form = body.querySelector(`[data-role="${role}"]`); if (form) form.addEventListener("submit", e => { e.preventDefault(); run(k => form.querySelector(`[data-f="${k}"]`).value); }); };
     bind("repay", async f => {
-        const r = await apiJson(`/api/v1/customers/${encodeURIComponent(id)}/repayments`, { method: "POST", body: JSON.stringify({ amount: Number(f("amount")), method: f("method"), registerId: REGISTER_ID }) });
+        const r = await takeOutsidePayment(`/api/v1/customers/${encodeURIComponent(id)}/repayments`, { amount: Number(f("amount")), method: f("method"), registerId: REGISTER_ID }, `A ${f("method").toLowerCase()} repayment`, c.phone || "");
+        if (!r) return;
         if (!r.ok) { showToast(r.data.error || "Repayment refused.", "error"); return; }
         showToast(`Repayment ${r.data.reference} recorded.`, "success"); refreshShift(); reopen();
     });
@@ -513,7 +514,8 @@ function openGiftCards() {
     sell.addEventListener("submit", async e => {
         e.preventDefault();
         const f = k => sell.querySelector(`[data-f="${k}"]`).value;
-        const res = await apiJson("/api/v1/gift-cards", { method: "POST", body: JSON.stringify({ amount: Number(f("amount")), method: f("method"), expiresOn: f("expires") || undefined, registerId: REGISTER_ID }) });
+        const res = await takeOutsidePayment("/api/v1/gift-cards", { amount: Number(f("amount")), method: f("method"), expiresOn: f("expires") || undefined, registerId: REGISTER_ID }, `A gift card paid by ${f("method").toLowerCase()}`);
+        if (!res) return;
         if (!res.ok) { showToast(res.data.error || "Could not sell the card.", "error"); return; }
         const card = res.data.giftCard;
         const number = card.number.replace(/(\d{4})(?=\d)/g, "$1 ");
