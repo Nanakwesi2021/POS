@@ -147,18 +147,26 @@ async function offlineVerify(pin) {
 // Sign-in, PIN change, sessions
 // =============================================================================
 
+/** Why the last sign-in was refused, for the lock screen. Only a wrong PIN is called one. */
+let unlockError = "";
+
 async function commerceUnlock(pin) {
+    unlockError = "Invalid PIN. Try again.";
     const res = await apiJson("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ pin }) });
 
     if (res.status === 0) {
         const cached = await offlineVerify(pin);
-        if (!cached) return false;
+        if (!cached) {
+            unlockError = "Can't reach the server, and this PIN hasn't been used on this register before.";
+            return false;
+        }
         applySignedInUser(cached, { offline: true });
         showToast(`Signed in offline as ${cached.name}. Sales will sync when the server is back.`, "warning");
         return true;
     }
     if (!res.ok) {
-        if (res.status === 429) showToast(res.data.error, "error");
+        if (res.data.code === "STORE_NOT_FOUND") unlockError = "No shop has that store code. Check the code above; your PIN wasn't checked.";
+        else if (res.status !== 401) unlockError = res.data.error || "Could not sign in. Try again.";
         return false;
     }
 
@@ -168,6 +176,7 @@ async function commerceUnlock(pin) {
         const newPin = await forcePinChange(pin, res.data.user);
         if (!newPin) {
             sessionStorage.removeItem(API_TOKEN_KEY);
+            unlockError = "Choose your own PIN to finish signing in.";
             return false;
         }
         activePin = newPin;

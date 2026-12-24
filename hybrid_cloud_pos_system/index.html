@@ -4160,8 +4160,9 @@
                     addLogEntry("Terminal unlocked.");
                     elements.lockDialog.close();
                 } else {
+                    elements.pinErrorMsg.textContent = unlockError;
                     elements.pinErrorMsg.classList.remove("invisible");
-                    addLogEntry("WARN: Wrong PIN on the lock screen.");
+                    addLogEntry(`WARN: Sign-in refused: ${unlockError}`);
                 }
             });
         }
@@ -5808,7 +5809,7 @@
                             document.getElementById("role-switcher-modal").close();
                             showToast(`Signed in as ${state.settings.userProfile.name} (${state.settings.userProfile.role})`, "success");
                         } else {
-                            showToast("Invalid security PIN. Access denied.", "error");
+                            showToast(unlockError, "error");
                         }
                     });
                 });
