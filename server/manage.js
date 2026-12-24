@@ -4,6 +4,7 @@
  *
  *   node manage.js add-operator <email> "<name>"    password from OMNIPOS_OPERATOR_PASSWORD or typed in
  *   node manage.js list-stores
+ *   node manage.js reset-pin <store code> [admin]   new one-time PIN for a locked-out admin
  *   node manage.js backup                           save a backup now (the server also does this daily)
  *   node manage.js restore <file>                   go back to a backup; stop the server first
  */
@@ -35,6 +36,13 @@ async function ask(question) {
             const b = stores.billingState(s);
             console.log(`${s.code.padEnd(12)} ${s.status.padEnd(10)} ${String(s.paidUntil || s.trialEndsOn || '-').padEnd(11)} ${b.ok ? 'trading' : 'blocked: ' + b.reason}  ${s.name}`);
         }
+    } else if (command === 'reset-pin') {
+        const [code, ...name] = args;
+        if (!code) throw new Error('Usage: node manage.js reset-pin <store code> [admin name or id]');
+        await stores.init();
+        const { store, admin, pin } = await stores.resetAdminPin(code, name.join(' '));
+        console.log(`New one-time PIN for ${admin.name} at ${store.name} (${store.code}): ${pin}\n`
+            + 'It is shown only once. The old PIN no longer works, and OmniPOS asks for a new one at sign-in.');
     } else if (command === 'backup') {
         await storage.connect();
         console.log(`Saved ${await backups.backup({ always: true })}`);
@@ -46,7 +54,7 @@ async function ask(question) {
         const { before } = await backups.restore(path.resolve(args[0]));
         console.log(`Restored. What was there before is saved in ${before}`);
     } else {
-        console.log('Commands: add-operator <email> "<name>", list-stores, backup, restore <file>');
+        console.log('Commands: add-operator <email> "<name>", list-stores, reset-pin <store code> [admin], backup, restore <file>');
     }
 })().then(() => storage.close(), async err => {
     console.error(err.message);

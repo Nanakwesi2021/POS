@@ -154,6 +154,24 @@ async function createStore(input, by) {
     return { store, adminPin };
 }
 
+/** For an admin who is locked out: a new one-time PIN, which they must change when they sign in. */
+async function resetAdminPin(code, name) {
+    const found = await findByCode(code);
+    if (!found) throw new HttpError(404, 'No store with that code');
+    return storage.withStore(found.id, 'write', db => {
+        const admins = db.getUsers().filter(u => u.role === 'Admin' && u.status === 'Active');
+        const wanted = String(name || '').trim().toLowerCase();
+        const matches = wanted ? admins.filter(u => u.name.toLowerCase() === wanted || u.id.toLowerCase() === wanted) : admins;
+        if (matches.length !== 1) {
+            throw new HttpError(400, `${wanted && !matches.length ? 'No active admin with that name.' : 'This store has more than one admin.'} Say which admin, by name or id: ${admins.map(u => `${u.name} (${u.id})`).join(', ')}`);
+        }
+        let pin = randomPin();
+        while (db.pinInUse(pin, matches[0].id)) pin = randomPin();
+        db.resetPin(matches[0].id, pin, 'HOST');
+        return { store: found, admin: matches[0], pin };
+    });
+}
+
 /** Changes a store's hosting record, one change at a time. */
 function change(id, fn) {
     return storage.transaction(async client => {
@@ -252,5 +270,5 @@ async function storesWithDefaultPins() {
 
 module.exports = {
     PLANS, STATUSES, GRACE_DAYS, OLD_FILES, init, listStores, getStore, findByCode, resolveForSignIn, assertCanTrade,
-    billingState, publicStore, createStore, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, storesWithDefaultPins
+    billingState, publicStore, createStore, resetAdminPin, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, storesWithDefaultPins
 };
