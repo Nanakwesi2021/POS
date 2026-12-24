@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { issueToken, hasRole, clientKey, withinRate } = require('./security');
+const { issueToken, hasRole, clientKey, withinRate, isFromHere } = require('./security');
 const { recordFailure, isLocked, isKnownClient, rememberClient } = require('./limits');
 const { withStore, keep } = require('./storage');
 const stores = require('./stores');
@@ -73,6 +73,19 @@ const routes = [
         });
         await rememberClient(found.id, client);
         return answer;
+    }],
+
+    // For a shop whose PIN is off (manage.js pin-off). Only answers registers on this computer.
+    ['POST', /^\/api\/v1\/auth\/open$/, 'public', async ctx => {
+        const found = isFromHere(ctx.req) ? await stores.storeToOpen(ctx.body.storeCode) : null;
+        if (!found) return { pinOff: false };
+        return withStore(found.id, 'write', (db, store) => {
+            const user = store.pinOff && db.getRawUser(store.pinOff.userId);
+            if (!user || user.status !== 'Active' || user.role !== 'Admin') return { pinOff: false };
+            stores.assertCanTrade(store);
+            db.addAuditLog('SECURITY', `Opened without a PIN: ${user.name} (${user.role})`, user.id, 'WARN');
+            return { pinOff: true, user: publicUser(user), token: issueToken(user, undefined, { storeId: store.id, extra: { pinOff: true } }), store: stores.publicStore(store) };
+        });
     }],
 
     ['POST', /^\/api\/v1\/auth\/verify-pin$/, null, async ctx => {
@@ -284,7 +297,7 @@ const routes = [
     // A one-minute ticket for the live-update stream. EventSource can only put it in the address,
     // where logs may keep it, so it opens the stream and nothing else.
     ['POST', /^\/api\/v1\/events\/ticket$/, { role: null, unit: 'read' }, async ctx => ({
-        ticket: issueToken(ctx.auth.user, STREAM_TICKET_MS, { storeId: ctx.auth.store.id, scope: 'stream' })
+        ticket: issueToken(ctx.auth.user, STREAM_TICKET_MS, { storeId: ctx.auth.store.id, scope: 'stream', extra: ctx.auth.pinOff ? { pinOff: true } : {} })
     })]
 ];
 

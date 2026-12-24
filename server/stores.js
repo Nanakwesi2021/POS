@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const storage = require('./storage');
 const { insertStore, encode } = require('./storage/unit');
 const { LIVE, centsOf } = require('./storage/sql');
-const { DATA_DIR, hashSecret, verifySecret } = require('./security');
+const { DATA_DIR, hashSecret, verifySecret, isExposed } = require('./security');
 const { HttpError } = require('./errors');
 const { cleanText, dollars, today, addDays } = require('./util');
 const { SEED_USERS, demoStore, emptyStore } = require('./seed');
@@ -154,8 +154,8 @@ async function createStore(input, by) {
     return { store, adminPin };
 }
 
-/** For an admin who is locked out: a new one-time PIN, which they must change when they sign in. */
-async function resetAdminPin(code, name) {
+/** Runs fn(db, admin, store) for one active admin of a store. With several admins, name says which. */
+async function withAdmin(code, name, fn) {
     const found = await findByCode(code);
     if (!found) throw new HttpError(404, 'No store with that code');
     return storage.withStore(found.id, 'write', db => {
@@ -165,11 +165,54 @@ async function resetAdminPin(code, name) {
         if (matches.length !== 1) {
             throw new HttpError(400, `${wanted && !matches.length ? 'No active admin with that name.' : 'This store has more than one admin.'} Say which admin, by name or id: ${admins.map(u => `${u.name} (${u.id})`).join(', ')}`);
         }
-        let pin = randomPin();
-        while (db.pinInUse(pin, matches[0].id)) pin = randomPin();
-        db.resetPin(matches[0].id, pin, 'HOST');
-        return { store: found, admin: matches[0], pin };
+        return fn(db, matches[0], found);
     });
+}
+
+/** For an admin who is locked out: a new one-time PIN, which they must change when they sign in. */
+const resetAdminPin = (code, name) => withAdmin(code, name, (db, admin, store) => {
+    let pin = randomPin();
+    while (db.pinInUse(pin, admin.id)) pin = randomPin();
+    db.resetPin(admin.id, pin, 'HOST');
+    return { store, admin, pin };
+});
+
+/**
+ * Lets a register on this computer open a store as one of its admins without a PIN. Meant for
+ * setting a shop up. The server refuses to start like this once other computers can reach it.
+ */
+async function turnPinOff(code, name) {
+    if (!storage.isLocal() || isExposed()) throw new HttpError(409, 'The PIN can only be turned off when OmniPOS runs on this computer alone');
+    const { store, admin } = await withAdmin(code, name, (db, admin, store) => {
+        db.addAuditLog('SECURITY', `PIN turned off for this computer; it opens as ${admin.name} (${admin.id})`, 'HOST', 'WARN');
+        return { store, admin };
+    });
+    await change(store.id, s => { s.pinOff = { userId: admin.id, since: new Date().toISOString() }; });
+    return { store, admin };
+}
+
+/** Asks for the PIN again, and ends the sessions that were opened without one. */
+async function turnPinOn(code) {
+    const found = await findByCode(code);
+    if (!found) throw new HttpError(404, 'No store with that code');
+    if (!found.pinOff) return found;
+    await change(found.id, s => { delete s.pinOff; });
+    await storage.withStore(found.id, 'write', db => {
+        if (db.getRawUser(found.pinOff.userId)) db.revokeSessions(found.pinOff.userId, 'HOST');
+        db.addAuditLog('SECURITY', 'PIN turned back on for this computer', 'HOST');
+    });
+    return found;
+}
+
+const storesWithPinOff = async () => (await listStores()).filter(s => s.pinOff).map(s => s.code);
+
+/** The store a register may open without a PIN: the one it is set to, or the only one if its code is unknown. */
+async function storeToOpen(code) {
+    if (!storage.isLocal()) return null;
+    const chosen = code ? await findByCode(code) : null;
+    if (chosen) return chosen.pinOff ? chosen : null;
+    const open = (await listStores()).filter(s => s.pinOff);
+    return open.length === 1 ? open[0] : null;
 }
 
 /** Changes a store's hosting record, one change at a time. */
@@ -270,5 +313,5 @@ async function storesWithDefaultPins() {
 
 module.exports = {
     PLANS, STATUSES, GRACE_DAYS, OLD_FILES, init, listStores, getStore, findByCode, resolveForSignIn, assertCanTrade,
-    billingState, publicStore, createStore, resetAdminPin, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, storesWithDefaultPins
+    billingState, publicStore, createStore, resetAdminPin, turnPinOff, turnPinOn, storesWithPinOff, storeToOpen, updateStore, recordPayment, usage, addOperator, verifyOperator, getOperator, storesWithDefaultPins
 };

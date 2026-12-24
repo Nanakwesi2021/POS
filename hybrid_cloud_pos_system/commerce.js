@@ -187,6 +187,31 @@ async function commerceUnlock(pin) {
     return true;
 }
 
+/** True while this register is open in a shop whose PIN is turned off (manage.js pin-off). */
+let openedWithoutPin = false;
+let lastOpenAttempt = 0;
+
+function showPinOff(on) {
+    openedWithoutPin = on;
+    document.getElementById("pin-off-pill").classList.toggle("hidden", !on);
+}
+
+/** Opens the register without a PIN if the server says this shop allows it on this computer. */
+async function openWithoutPin() {
+    if (Date.now() - lastOpenAttempt < 2000) return; // never loop if the server keeps refusing
+    lastOpenAttempt = Date.now();
+    const res = await apiJson("/api/v1/auth/open", { method: "POST", body: JSON.stringify({ storeCode: storeCode() }) });
+    if (!res.ok || !res.data.pinOff || !elements.lockDialog.open || getApiToken()) return;
+    sessionStorage.setItem(API_TOKEN_KEY, res.data.token);
+    setStoreCode(res.data.store.code);
+    applySignedInUser(res.data.user, { offline: false });
+    showPinOff(true);
+    const codeDialog = document.getElementById("store-code-dialog");
+    if (codeDialog && codeDialog.open) codeDialog.close();
+    elements.lockDialog.close();
+    afterSignIn();
+}
+
 function applySignedInUser(user, { offline }) {
     state.settings.userProfile = { id: user.id, name: user.name, role: user.role, email: user.email || "", avatar: "" };
     if (!state.users.some(u => u.id === user.id)) {
@@ -210,6 +235,7 @@ function afterSignIn() {
 
 function endSession() {
     sessionStorage.removeItem(API_TOKEN_KEY);
+    showPinOff(false);
     state.settings.userProfile = { id: null, name: "Signed out", role: "Cashier", avatar: "" };
     updateUserProfileUI();
     applyRolePermissions();
@@ -826,7 +852,7 @@ function resetIdleTimer() {
     idleTimer = setTimeout(() => {
         // Don't interrupt a payment in progress; check again shortly.
         const busy = ["payment-dialog", "split-dialog"].some(id => { const d = document.getElementById(id); return d && d.open; });
-        if (busy) { resetIdleTimer(); return; }
+        if (busy || openedWithoutPin) { resetIdleTimer(); return; }
         if (!elements.lockDialog.open) {
             addLogEntry("Locked after inactivity.");
             openLockScreen();
@@ -839,6 +865,7 @@ const openLockScreenUnsafe = openLockScreen;
 openLockScreen = function () {
     endSession();
     openLockScreenUnsafe();
+    openWithoutPin();
 };
 
 window.addEventListener("DOMContentLoaded", () => {
@@ -853,6 +880,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (!elements.lockDialog.open) resetIdleTimer();
     }, { passive: true }));
 
+    document.getElementById("pin-off-pill").addEventListener("click", () => askStoreCode());
     document.getElementById("shift-btn").addEventListener("click", openShiftDialog);
     document.getElementById("refund-btn").addEventListener("click", () => openRefundDialog());
     const changePinBtn = document.getElementById("change-my-pin-btn");
